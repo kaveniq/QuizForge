@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections.abc import Iterable
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
+from time import sleep
+from typing import Generic, TypeVar, cast
+
+from pydantic import BaseModel
+from sqlalchemy import Select, func, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from quizforge.config import Settings
+from quizforge.domain.schemas import BankResponse, IssueFlagListItem, QuestionResponse, WrongRecord
+from quizforge.persistence.database import Base
+from quizforge.persistence.models import AnswerRecord, Bank, Document, IssueFlag, Question
+
+Entity = TypeVar("Entity", bound=Base)
+BACKUP_RETENTION = 10
+BACKUP_NAME = re.compile(r"quizforge-[0-9]{8}-[0-9]{6}\.db")
+_backup_lock = Lock()
+
+
+class CascadeDeletion(BaseModel):
+    deleted_documents: int
+    deleted_questions: int
+    deleted_records: int
+    deleted_issues: int
+    file_paths: list[str]
+
+
+class _Repository(Generic[Entity]):
+    """Flush writes for the caller's transaction without committing them."""
+
+    model: type[Entity]
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get(self, entity_id: int) -> Entity | None:
+        return self.session.get(self.model, entity_id)
+
+    def create(self, entity: Entity) -> Entity:
+        self.session.add(entity)
+        self.session.flush()
+        return entity
+
+    def update(self, entity: Entity) -> Entity:
+        self.session.flush([entity])
+        return entity
+
+    def _delete(self, entity: Entity) -> None:
+        self.session.delete(entity)
+        self.session.flush()
+
+    def _cascade_details(self, documents: Select[tuple[int]]) -> CascadeDeletion:
+        questions = select(Question.id).where(Question.document_id.in_(documents))
+        file_paths = list(
+            self.session.scalars(
+                select(Document.file_path).where(Document.id.in_(documents)).order_by(Document.id)
+            )
+        )
+        return CascadeDeletion(
+            deleted_documents=len(file_paths),
+            deleted_questions=self.session.scalar(
+                select(func.count()).select_from(questions.subquery())
+            ) or 0,
+            deleted_records=self.session.scalar(
+                select(func.count())
+                .select_from(AnswerRecord)
+                .where(AnswerRecord.question_id.in_(questions))
+            ) or 0,
+            deleted_issues=self.session.scalar(
+                select(func.count()).select_from(IssueFlag).where(IssueFlag.question_id.in_(questions))
+            ) or 0,
+            file_paths=file_paths,
+        )
+
+
+class BankRepository(_Repository[Bank]):
+    model = Bank
+
+    def get_by_name(self, name: str) -> Bank | None:
+        return self.session.scalar(select(Bank).where(Bank.name == name).order_by(Bank.id))
+
+    def get_summary(self, bank_id: int) -> BankResponse | None:
+        row = self.session.execute(self._summaries().where(Bank.id == bank_id)).mappings().one_or_none()
+        return BankResponse.model_validate(row) if row is not None else None
+
+    def list(self, skip: int = 0, limit: int = 20) -> tuple[list[BankResponse], int]:
+        total = self.session.scalar(select(func.count()).select_from(Bank)) or 0
+        rows = self.session.execute(
+            self._summaries().order_by(Bank.created_at.desc(), Bank.id.desc()).offset(skip).limit(limit)
+        ).mappings()
+        return [BankResponse.model_validate(row) for row in rows], total
+
+    def delete(self, bank: Bank) -> CascadeDeletion:
+        details = self._cascade_details(select(Document.id).where(Document.bank_id == bank.id))
+        self._delete(bank)
+        self.session.expire_all()
+        return details
+
+    def _summaries(self) -> Select[tuple[int, str, datetime, datetime, int, int]]:
+        document_count = (
+            select(func.count()).where(Document.bank_id == Bank.id).correlate(Bank).scalar_subquery()
+        )
+        question_count = (
+            select(func.count())
+            .select_from(Question)
+            .join(Document, Question.document_id == Document.id)
+            .where(Document.bank_id == Bank.id)
+            .correlate(Bank)
+            .scalar_subquery()
+        )
+        return select(
+            Bank.id, Bank.name, Bank.created_at, Bank.updated_at,
+            document_count.label("document_count"), question_count.label("question_count"),
+        )
+
+
+class DocumentRepository(_Repository[Document]):
+    model = Document
+
+    def get_by_hash(self, file_hash: str) -> Document | None:
+        return self.session.scalar(
+            select(Document).where(Document.file_hash == file_hash).order_by(Document.id)
+        )
+
+    def list(
+        self, bank_id: int, skip: int = 0, limit: int = 20
+    ) -> tuple[list[Document], int]:
+        query = select(Document).where(Document.bank_id == bank_id)
+        total = self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = self.session.scalars(
+            query.order_by(Document.created_at.desc(), Document.id.desc()).offset(skip).limit(limit)
+        )
+        return list(rows), total
+
+    def delete(self, document: Document) -> CascadeDeletion:
+        details = self._cascade_details(select(Document.id).where(Document.id == document.id))
+        self._delete(document)
+        self.session.expire_all()
+        return details
+
+
+class QuestionRepository(_Repository[Question]):
+    model = Question
+
+    def create_many(self, questions: Iterable[Question]) -> None:
+        self.session.add_all(questions)
+        self.session.flush()
+
+    def get_detail(self, question_id: int) -> QuestionResponse | None:
+        row = self.session.execute(
+            self._details().where(Question.id == question_id)
+        ).mappings().one_or_none()
+        return QuestionResponse.model_validate(row) if row is not None else None
+
+    def list(
+        self, bank_id: int | None = None, document_id: int | None = None,
+        skip: int = 0, limit: int = 20,
+    ) -> tuple[list[QuestionResponse], int]:
+        query = self._details()
+        if bank_id is not None:
+            query = query.where(Document.bank_id == bank_id)
+        if document_id is not None:
+            query = query.where(Question.document_id == document_id)
+        total = self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = self.session.execute(
+            query.order_by(Question.document_id, Question.order_index).offset(skip).limit(limit)
+        ).mappings()
+        return [QuestionResponse.model_validate(row) for row in rows], total
+
+    def delete(self, question: Question) -> None:
+        self._delete(question)
+        self.session.expire_all()
+
+    def _details(self) -> Select[tuple[object, ...]]:
+        return select(
+            Question.__table__, Document.bank_id, Document.filename.label("source_filename")
+        ).join(Document, Document.id == Question.document_id)
+
+
+class AnswerRecordRepository(_Repository[AnswerRecord]):
+    model = AnswerRecord
+
+    def list_for_question(
+        self, question_id: int, skip: int = 0, limit: int = 20
+    ) -> tuple[list[AnswerRecord], int]:
+        query = select(AnswerRecord).where(AnswerRecord.question_id == question_id)
+        total = self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = self.session.scalars(
+            query.order_by(AnswerRecord.answered_at.desc(), AnswerRecord.id.desc())
+            .offset(skip)
+            .limit(limit)
+        )
+        return list(rows), total
+
+    def list_wrong(
+        self, bank_id: int | None = None, skip: int = 0, limit: int = 20
+    ) -> tuple[list[WrongRecord], int]:
+        ranked_answers = select(
+            AnswerRecord.id,
+            AnswerRecord.question_id,
+            AnswerRecord.user_answer,
+            AnswerRecord.is_correct,
+            AnswerRecord.answered_at,
+            func.row_number().over(
+                partition_by=AnswerRecord.question_id,
+                order_by=(AnswerRecord.answered_at.desc(), AnswerRecord.id.desc()),
+            ).label("position"),
+        ).join(Question, Question.id == AnswerRecord.question_id)
+        if bank_id is not None:
+            ranked_answers = ranked_answers.join(Document, Document.id == Question.document_id).where(
+                Document.bank_id == bank_id
+            )
+        ranked = ranked_answers.subquery()
+        latest_wrong = select(
+            Question.id.label("question_id"), Question.order_index, Question.question_no,
+            Question.type, Question.stem, ranked.c.user_answer,
+            Question.answer.label("correct_answer"), ranked.c.answered_at,
+        ).join(ranked, ranked.c.question_id == Question.id).where(
+            ranked.c.position == 1, ranked.c.is_correct.is_(False)
+        )
+        total = self.session.scalar(select(func.count()).select_from(latest_wrong.subquery())) or 0
+        rows = self.session.execute(
+            latest_wrong.order_by(ranked.c.answered_at.desc(), ranked.c.id.desc())
+            .offset(skip)
+            .limit(limit)
+        ).mappings()
+        return [WrongRecord.model_validate(row) for row in rows], total
+
+    def delete(self, record: AnswerRecord) -> None:
+        self._delete(record)
+
+
+class IssueFlagRepository(_Repository[IssueFlag]):
+    model = IssueFlag
+
+    def list(self, skip: int = 0, limit: int = 20) -> tuple[list[IssueFlagListItem], int]:
+        total = self.session.scalar(select(func.count()).select_from(IssueFlag)) or 0
+        rows = self.session.execute(
+            select(
+                IssueFlag.id, IssueFlag.question_id, IssueFlag.note, IssueFlag.created_at,
+                Document.bank_id, Bank.name.label("bank_name"),
+                func.substr(Question.stem, 1, 60).label("stem_excerpt"),
+            )
+            .join(Question, Question.id == IssueFlag.question_id)
+            .join(Document, Document.id == Question.document_id)
+            .join(Bank, Bank.id == Document.bank_id)
+            .order_by(IssueFlag.created_at.desc(), IssueFlag.id.desc())
+            .offset(skip)
+            .limit(limit)
+        ).mappings()
+        return [IssueFlagListItem.model_validate(row) for row in rows], total
+
+    def delete(self, issue: IssueFlag) -> None:
+        self._delete(issue)
+
+
+def backup_database(engine: Engine, settings: Settings) -> Path:
+    """Save a committed SQLite snapshot and prune managed backups."""
+    directory = settings.backups_dir
+    directory.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+
+    try:
+        with _backup_lock:
+            with closing(engine.raw_connection()) as source:
+                source_connection = cast(sqlite3.Connection, source.driver_connection)
+                with closing(sqlite3.connect(temporary_path)) as destination:
+                    source_connection.backup(destination)
+
+            while True:
+                now = datetime.now(UTC)
+                backup_path = directory / f"quizforge-{now:%Y%m%d-%H%M%S}.db"
+                if not backup_path.exists():
+                    break
+                sleep(1 - now.microsecond / 1_000_000)
+            temporary_path.replace(backup_path)
+            backups = sorted(
+                path for path in directory.iterdir() if BACKUP_NAME.fullmatch(path.name) and path.is_file()
+            )
+            for obsolete in backups[:-BACKUP_RETENTION]:
+                obsolete.unlink(missing_ok=True)
+            return backup_path
+    finally:
+        temporary_path.unlink(missing_ok=True)
