@@ -25,6 +25,7 @@ const selectedBankId = ref(null)
 const questionsLoading = ref(false)
 const questionsError = ref('')
 const questionStubs = ref([])
+const loadedBankId = ref(null)
 
 const currentIndex = ref(0)
 const currentQuestion = ref(null)
@@ -63,7 +64,16 @@ const QUESTION_TYPES = [
   { value: 'judge', label: '判断题' },
 ]
 
+/** @type {Record<string, { usesOptions: boolean }>} */
+const TYPE_EDIT_CONFIG = {
+  single: { usesOptions: true },
+  multiple: { usesOptions: true },
+  judge: { usesOptions: false },
+}
+
 const ISSUE_NOTE_MAX = 200
+
+let syncInFlight = false
 
 function displayNo(q) {
   if (q?.question_no && String(q.question_no).trim()) {
@@ -80,6 +90,32 @@ function formatValidationDetail(detail) {
   return JSON.stringify(detail)
 }
 
+function questionNotFoundMessage(err) {
+  if (err instanceof ApiError && err.code === 'QUESTION_NOT_FOUND') {
+    return '题目不存在或已被删除。'
+  }
+  return formatApiErrorMessage(err)
+}
+
+/**
+ * @param {typeof editForm.value} form
+ */
+function buildEditPayload(form) {
+  const cfg = TYPE_EDIT_CONFIG[form.type] ?? TYPE_EDIT_CONFIG.single
+  return {
+    type: form.type,
+    stem: form.stem,
+    options: cfg.usesOptions
+      ? form.options.map((o) => ({
+          key: String(o.key).trim().toUpperCase(),
+          text: String(o.text).trim(),
+        }))
+      : [],
+    answer: form.answer,
+    analysis: form.analysis,
+  }
+}
+
 async function loadBanks() {
   banksLoading.value = true
   banksError.value = ''
@@ -94,7 +130,11 @@ async function loadBanks() {
   }
 }
 
-async function loadAllQuestionStubs(bankId) {
+/**
+ * @param {number} bankId
+ * @param {number | null} [targetQuestionId]
+ */
+async function loadAllQuestionStubs(bankId, targetQuestionId = null) {
   questionsLoading.value = true
   questionsError.value = ''
   questionStubs.value = []
@@ -120,10 +160,10 @@ async function loadAllQuestionStubs(bankId) {
       skip += pageSize
     }
     questionStubs.value = all
+    loadedBankId.value = bankId
     if (!all.length) return
-    const qid = route.query.question_id
-    if (qid) {
-      const idx = all.findIndex((q) => String(q.id) === String(qid))
+    if (targetQuestionId != null) {
+      const idx = all.findIndex((q) => q.id === targetQuestionId)
       currentIndex.value = idx >= 0 ? idx : 0
     }
     await loadCurrentDetail()
@@ -131,6 +171,95 @@ async function loadAllQuestionStubs(bankId) {
     questionsError.value = formatApiErrorMessage(e)
   } finally {
     questionsLoading.value = false
+  }
+}
+
+async function syncFromRoute() {
+  if (syncInFlight || banksLoading.value) return
+  if (!banks.value.length) return
+
+  syncInFlight = true
+  try {
+    questionsError.value = ''
+    const qidRaw = route.query.question_id
+    const bidRaw = route.query.bank_id
+    const qid =
+      qidRaw != null && qidRaw !== '' && !Number.isNaN(Number(qidRaw))
+        ? Number(qidRaw)
+        : null
+    let bid =
+      bidRaw != null && bidRaw !== '' && !Number.isNaN(Number(bidRaw))
+        ? Number(bidRaw)
+        : null
+
+    const fetchBankForQuestion = async () => {
+      if (qid == null) return null
+      try {
+        const q = /** @type {{ bank_id: number }} */ (await getQuestion(qid))
+        return q.bank_id
+      } catch (e) {
+        questionsError.value = questionNotFoundMessage(e)
+        return null
+      }
+    }
+
+    if (qid != null) {
+      if (bid == null) {
+        const resolved = await fetchBankForQuestion()
+        if (resolved == null) return
+        bid = resolved
+        selectedBankId.value = bid
+        if (String(route.query.bank_id) !== String(bid)) {
+          await router.replace({
+            name: 'quiz',
+            query: { bank_id: String(bid), question_id: String(qid) },
+          })
+          return
+        }
+      }
+
+      selectedBankId.value = bid
+      if (loadedBankId.value === bid && questionStubs.value.length > 0 && !questionsLoading.value) {
+        const quickIdx = questionStubs.value.findIndex((q) => q.id === qid)
+        if (quickIdx >= 0) {
+          if (currentIndex.value !== quickIdx) {
+            currentIndex.value = quickIdx
+            await loadCurrentDetail()
+          }
+          return
+        }
+      }
+
+      await loadAllQuestionStubs(/** @type {number} */ (bid), qid)
+
+      const found = questionStubs.value.some((q) => q.id === qid)
+      if (!found && !questionsError.value) {
+        const resolved = await fetchBankForQuestion()
+        if (resolved == null) return
+        if (resolved !== bid) {
+          selectedBankId.value = resolved
+          await router.replace({
+            name: 'quiz',
+            query: { bank_id: String(resolved), question_id: String(qid) },
+          })
+          return
+        }
+        questionsError.value = '题目不在当前题库列表中。'
+      }
+      return
+    }
+
+    if (bid != null) {
+      selectedBankId.value = bid
+      await loadAllQuestionStubs(bid, null)
+      return
+    }
+
+    const fallback = banks.value[0].id
+    selectedBankId.value = fallback
+    await loadAllQuestionStubs(fallback, null)
+  } finally {
+    syncInFlight = false
   }
 }
 
@@ -172,12 +301,8 @@ function onBankChange() {
   if (selectedBankId.value == null) return
   router.replace({
     name: 'quiz',
-    query: {
-      bank_id: String(selectedBankId.value),
-      ...(route.query.question_id ? { question_id: String(route.query.question_id) } : {}),
-    },
+    query: { bank_id: String(selectedBankId.value) },
   })
-  loadAllQuestionStubs(selectedBankId.value)
 }
 
 function goIndex(idx) {
@@ -261,14 +386,10 @@ async function saveEdit() {
   if (!currentQuestion.value) return
   editSaving.value = true
   editError.value = ''
+  const prevType = currentQuestion.value.type
+  const prevAnswer = currentQuestion.value.answer ?? ''
   try {
-    const payload = {
-      type: editForm.value.type,
-      stem: editForm.value.stem,
-      options: editForm.value.options,
-      answer: editForm.value.answer,
-      analysis: editForm.value.analysis,
-    }
+    const payload = buildEditPayload(editForm.value)
     const updated = /** @type {typeof currentQuestion.value} */ (
       await updateQuestion(currentQuestion.value.id, payload)
     )
@@ -277,11 +398,28 @@ async function saveEdit() {
     if (stubIdx >= 0) {
       questionStubs.value[stubIdx] = { ...questionStubs.value[stubIdx], ...updated }
     }
-    if (submitted.value && submitResult.value) {
+    const answerChanged = (updated.answer ?? '') !== prevAnswer
+    const typeChanged = updated.type !== prevType
+    if (typeChanged || answerChanged) {
+      submitted.value = false
+      submitResult.value = null
+      userAnswer.value = ''
+      const { [updated.id]: _removed, ...rest } = answerStateById.value
+      answerStateById.value = rest
+    } else if (submitted.value && submitResult.value) {
+      const answerMissing = updated.answer === ''
       submitResult.value = {
         ...submitResult.value,
         correct_answer: updated.answer,
         analysis: updated.analysis,
+        answer_missing: answerMissing,
+      }
+      answerStateById.value = {
+        ...answerStateById.value,
+        [updated.id]: {
+          is_correct: submitResult.value.is_correct,
+          answer_missing: answerMissing,
+        },
       }
     }
     editOpen.value = false
@@ -336,25 +474,21 @@ function dotClass(q) {
 const canPrev = computed(() => currentIndex.value > 0)
 const canNext = computed(() => currentIndex.value < questionStubs.value.length - 1)
 
+const editUsesOptions = computed(() => {
+  const cfg = TYPE_EDIT_CONFIG[editForm.value.type]
+  return cfg?.usesOptions ?? true
+})
+
 watch(
-  () => route.query.bank_id,
-  (bid) => {
-    if (bid != null && bid !== '') {
-      const id = Number(bid)
-      if (!Number.isNaN(id)) selectedBankId.value = id
-    }
+  () => [route.query.bank_id, route.query.question_id],
+  () => {
+    syncFromRoute()
   },
-  { immediate: true },
 )
 
 onMounted(async () => {
   await loadBanks()
-  if (selectedBankId.value == null && banks.value.length) {
-    selectedBankId.value = banks.value[0].id
-  }
-  if (selectedBankId.value != null) {
-    await loadAllQuestionStubs(selectedBankId.value)
-  }
+  await syncFromRoute()
 })
 </script>
 
@@ -469,10 +603,7 @@ onMounted(async () => {
           <span class="field-label">题干</span>
           <textarea v-model="editForm.stem" class="textarea" rows="4" />
         </label>
-        <div
-          v-if="editForm.type === 'single' || editForm.type === 'multiple'"
-          class="options-edit"
-        >
+        <div v-if="editUsesOptions" class="options-edit">
           <div class="options-head">
             <span class="field-label">选项</span>
             <button type="button" class="btn btn--ghost btn--sm" @click="addOption">添加</button>

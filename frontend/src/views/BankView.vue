@@ -33,9 +33,11 @@ const documentsError = ref({})
 const renameTarget = ref(null)
 const renameName = ref('')
 const renaming = ref(false)
+const renameError = ref('')
 
 const deleteTarget = ref(null)
 const deleting = ref(false)
+const deleteError = ref('')
 
 const uploadBankId = ref(null)
 const uploadFile = ref(null)
@@ -89,7 +91,9 @@ function describeUploadError(err) {
   }
   if (code === 'EXTRACTION_FAILED' && detail && typeof detail === 'object') {
     const d = /** @type {{ report?: Array<{ reason: string, excerpt?: string }> }} */ (detail)
-    const lines = (d.report || []).map((r) => r.reason || JSON.stringify(r))
+    const lines = (d.report || []).map((r) =>
+      r.excerpt ? `${r.reason}（${r.excerpt}）` : r.reason || JSON.stringify(r),
+    )
     return `文档抽取失败：${message}${lines.length ? '\n' + lines.join('\n') : ''}`
   }
   if (code === 'LLM_UPSTREAM_ERROR' || code === 'LLM_TIMEOUT') {
@@ -194,6 +198,7 @@ async function onCreateBank() {
 
 function openRename(bank) {
   clearBanners()
+  renameError.value = ''
   renameTarget.value = bank
   renameName.value = bank.name
 }
@@ -201,14 +206,15 @@ function openRename(bank) {
 function closeRename() {
   renameTarget.value = null
   renameName.value = ''
+  renameError.value = ''
 }
 
 async function onRenameBank() {
   if (!renameTarget.value) return
-  clearBanners()
+  renameError.value = ''
   const err = validateBankName(renameName.value)
   if (err) {
-    actionError.value = err
+    renameError.value = err
     return
   }
   renaming.value = true
@@ -218,7 +224,7 @@ async function onRenameBank() {
     closeRename()
     await loadBanks()
   } catch (e) {
-    actionError.value =
+    renameError.value =
       e instanceof ApiError && e.code === 'DUPLICATE_BANK_NAME'
         ? '题库名称已存在，请使用其他名称。'
         : formatApiErrorMessage(e)
@@ -229,17 +235,19 @@ async function onRenameBank() {
 
 function openDelete(bank) {
   clearBanners()
+  deleteError.value = ''
   deleteTarget.value = bank
 }
 
 function closeDelete() {
   deleteTarget.value = null
+  deleteError.value = ''
 }
 
 async function onDeleteBank() {
   if (!deleteTarget.value) return
   deleting.value = true
-  clearBanners()
+  deleteError.value = ''
   try {
     const summary = /** @type {{
       deleted: boolean
@@ -255,7 +263,7 @@ async function onDeleteBank() {
     closeDelete()
     await loadBanks()
   } catch (e) {
-    actionError.value = formatApiErrorMessage(e)
+    deleteError.value = formatApiErrorMessage(e)
   } finally {
     deleting.value = false
   }
@@ -532,6 +540,9 @@ onMounted(() => {
     <div v-if="renameTarget" class="modal-backdrop" role="presentation" @click.self="closeRename">
       <div class="modal" role="dialog" aria-labelledby="rename-title">
         <h2 id="rename-title">重命名题库</h2>
+        <div v-if="renameError" class="state state--error modal-error" role="alert">
+          {{ renameError }}
+        </div>
         <input
           v-model="renameName"
           type="text"
@@ -552,6 +563,9 @@ onMounted(() => {
       <div class="modal modal--danger" role="dialog" aria-labelledby="delete-title">
         <h2 id="delete-title">确认删除题库</h2>
         <p class="modal-text">{{ deleteConfirmText }}</p>
+        <div v-if="deleteError" class="state state--error modal-error" role="alert">
+          {{ deleteError }}
+        </div>
         <div class="modal-actions">
           <button type="button" class="btn btn--ghost" @click="closeDelete">取消</button>
           <button type="button" class="btn btn--danger" :disabled="deleting" @click="onDeleteBank">
@@ -836,6 +850,11 @@ onMounted(() => {
   margin: 0.75rem 0 1rem;
   line-height: 1.5;
   font-size: 0.95rem;
+}
+
+.modal-error {
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
 }
 
 .modal-actions {
