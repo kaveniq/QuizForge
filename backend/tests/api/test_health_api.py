@@ -1,7 +1,9 @@
 import json
+import logging
 import sqlite3
 from contextlib import closing
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,8 @@ from quizforge.config import Settings
 from quizforge.domain.enums import DocumentStatus, QuestionType, ReviewStatus
 from quizforge.domain.schemas import QuestionPatch
 from quizforge.errors import ERROR_STATUS_CODES, ErrorCode, QuizForgeError
+from quizforge.init_db import create_data_directories
+from quizforge.persistence.database import Base, create_database_engine, verify_database
 from quizforge.persistence.models import AnswerRecord, Bank, Document, IssueFlag, Question
 from quizforge.persistence.repositories import (
     AnswerRecordRepository,
@@ -278,3 +282,76 @@ def test_fake_llm_default_and_scripted_responses(fake_llm_client: FakeLLMClient)
         with pytest.raises(QuizForgeError) as error:
             fake_llm_client.extract("输入")
         assert (error.value.code, error.value.status_code) == (code, status)
+
+
+def test_all_error_codes_map_to_contract_statuses() -> None:
+    contract = {
+        ErrorCode.INVALID_FILE_TYPE: 400,
+        ErrorCode.FILE_TOO_LARGE: 400,
+        ErrorCode.INVALID_INPUT: 400,
+        ErrorCode.BANK_NOT_FOUND: 404,
+        ErrorCode.DOCUMENT_NOT_FOUND: 404,
+        ErrorCode.QUESTION_NOT_FOUND: 404,
+        ErrorCode.ISSUE_NOT_FOUND: 404,
+        ErrorCode.DUPLICATE_BANK_NAME: 409,
+        ErrorCode.DUPLICATE_DOCUMENT: 409,
+        ErrorCode.QUESTION_VALIDATION_FAILED: 422,
+        ErrorCode.EXTRACTION_FAILED: 422,
+        ErrorCode.LLM_UPSTREAM_ERROR: 502,
+        ErrorCode.LLM_TIMEOUT: 504,
+        ErrorCode.INTERNAL_ERROR: 500,
+    }
+
+    assert set(ErrorCode) == set(contract)
+    assert ERROR_STATUS_CODES == contract
+    for code, status in contract.items():
+        assert QuizForgeError(code, "独立 QA 契约校验").status_code == status
+
+
+def test_duplicate_file_hash_rejected_across_banks(db_session: Session) -> None:
+    _, document, _ = _seed_bank(db_session, "计算机网络")
+    other_bank = BankRepository(db_session).create(Bank(name="高等数学"))
+
+    with pytest.raises(IntegrityError), db_session.begin_nested():
+        DocumentRepository(db_session).create(
+            Document(
+                bank_id=other_bank.id,
+                filename="different.docx",
+                file_hash=document.file_hash,
+                file_path="uploads/different.docx",
+            )
+        )
+
+
+def test_rotating_file_logger_config(client: TestClient, test_settings: Settings) -> None:
+    rotating = [
+        handler
+        for handler in logging.getLogger("quizforge").handlers
+        if isinstance(handler, RotatingFileHandler)
+    ]
+    assert rotating, "启动后未在 quizforge logger 上配置 RotatingFileHandler"
+
+    handler = rotating[0]
+    assert handler.maxBytes == 5 * 1024 * 1024
+    assert handler.backupCount == 5
+    assert Path(handler.baseFilename).resolve() == test_settings.log_file.resolve()
+
+
+def test_init_db_is_idempotent(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path,
+        database_url=f"sqlite:///{(tmp_path / 'quizforge.db').as_posix()}",
+    )
+
+    create_data_directories(settings)
+    create_data_directories(settings)
+    assert settings.uploads_dir.is_dir()
+    assert settings.backups_dir.is_dir()
+    assert settings.logs_dir.is_dir()
+
+    database = create_database_engine(settings.database_url)
+    Base.metadata.create_all(database)
+    Base.metadata.create_all(database)
+    verify_database(database)
+    database.dispose()
