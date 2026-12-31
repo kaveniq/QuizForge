@@ -74,12 +74,14 @@ async function request(path, options = {}) {
   let response
   try {
     response = await fetch(path, {
+      ...options,
       headers: {
         Accept: 'application/json',
-        ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(options.body !== undefined && !(options.body instanceof FormData)
+          ? { 'Content-Type': 'application/json' }
+          : {}),
         ...options.headers,
       },
-      ...options,
     })
   } catch {
     throw new ApiError(

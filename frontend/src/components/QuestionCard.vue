@@ -51,7 +51,16 @@ const sourceOpen = ref(false)
 watch(
   () => props.submitted,
   (v) => {
-    if (v) analysisOpen.value = true
+    analysisOpen.value = Boolean(v)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.question?.id,
+  () => {
+    analysisOpen.value = Boolean(props.submitted)
+    sourceOpen.value = false
   },
 )
 
@@ -77,11 +86,16 @@ const choiceProps = computed(() => {
     resultMode: resultMode.value,
     correctAnswer: props.result?.correct_answer ?? props.question.answer ?? '',
   }
-  if (props.question.type === 'single' || props.question.type === 'multiple') {
-    return { ...base, options: props.question.options ?? [] }
+  const opts = props.question.options
+  if (Array.isArray(opts) && opts.length > 0) {
+    return { ...base, options: opts }
   }
   return base
 })
+
+const displayAnalysis = computed(
+  () => (props.submitted && props.result?.analysis) || props.question.analysis || '',
+)
 
 function onAnswerChange(val) {
   emit('update:modelValue', val)
@@ -116,7 +130,6 @@ function toggleAnalysis() {
       v-if="typeComponent"
       v-bind="choiceProps"
       @update:modelValue="onAnswerChange"
-      @change="onAnswerChange"
     />
     <p v-else class="notice notice--error">不支持的题型：{{ question.type }}</p>
 
@@ -133,7 +146,7 @@ function toggleAnalysis() {
       </span>
     </div>
 
-    <section v-if="question.analysis" class="analysis">
+    <section v-if="displayAnalysis" class="analysis">
       <button
         type="button"
         class="analysis-toggle"
@@ -144,7 +157,7 @@ function toggleAnalysis() {
         <span class="chevron" :class="{ 'chevron--open': analysisOpen }">▼</span>
       </button>
       <div v-show="analysisOpen" class="analysis-body">
-        {{ submitted && result?.analysis ? result.analysis : question.analysis }}
+        {{ displayAnalysis }}
       </div>
     </section>
 
