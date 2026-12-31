@@ -74,6 +74,8 @@ const TYPE_EDIT_CONFIG = {
 const ISSUE_NOTE_MAX = 200
 
 let syncInFlight = false
+let pendingSync = false
+let replacingRoute = null
 
 function displayNo(q) {
   if (q?.question_no && String(q.question_no).trim()) {
@@ -169,28 +171,43 @@ async function loadAllQuestionStubs(bankId, targetQuestionId = null) {
     await loadCurrentDetail()
   } catch (e) {
     questionsError.value = formatApiErrorMessage(e)
+    return e
   } finally {
     questionsLoading.value = false
   }
 }
 
+/**
+ * @param {number} bankId
+ * @param {number} questionId
+ */
+async function replaceQuizRoute(bankId, questionId) {
+  const target = {
+    name: 'quiz',
+    query: { bank_id: String(bankId), question_id: String(questionId) },
+  }
+  // Ignore the watcher only for this replacement's destination.
+  replacingRoute = router.resolve(target).fullPath
+  try {
+    await router.replace(target)
+  } finally {
+    replacingRoute = null
+  }
+}
+
 async function syncFromRoute() {
-  if (syncInFlight || banksLoading.value) return
-  if (!banks.value.length) return
+  if (syncInFlight || route.name !== 'quiz' || banksLoading.value || !banks.value.length) return
 
   syncInFlight = true
   try {
     questionsError.value = ''
     const qidRaw = route.query.question_id
-    const bidRaw = route.query.bank_id
+    const requestedBankId = Number(route.query.bank_id)
     const qid =
       qidRaw != null && qidRaw !== '' && !Number.isNaN(Number(qidRaw))
         ? Number(qidRaw)
         : null
-    let bid =
-      bidRaw != null && bidRaw !== '' && !Number.isNaN(Number(bidRaw))
-        ? Number(bidRaw)
-        : null
+    let bid = Number.isSafeInteger(requestedBankId) && requestedBankId > 0 ? requestedBankId : null
 
     const fetchBankForQuestion = async () => {
       if (qid == null) return null
@@ -206,16 +223,10 @@ async function syncFromRoute() {
     if (qid != null) {
       if (bid == null) {
         const resolved = await fetchBankForQuestion()
-        if (resolved == null) return
+        if (resolved == null || pendingSync) return
         bid = resolved
-        selectedBankId.value = bid
-        if (String(route.query.bank_id) !== String(bid)) {
-          await router.replace({
-            name: 'quiz',
-            query: { bank_id: String(bid), question_id: String(qid) },
-          })
-          return
-        }
+        await replaceQuizRoute(bid, qid)
+        if (pendingSync) return
       }
 
       selectedBankId.value = bid
@@ -230,21 +241,23 @@ async function syncFromRoute() {
         }
       }
 
-      await loadAllQuestionStubs(/** @type {number} */ (bid), qid)
+      const loadError = await loadAllQuestionStubs(bid, qid)
+      if (pendingSync) return
 
       const found = questionStubs.value.some((q) => q.id === qid)
-      if (!found && !questionsError.value) {
+      const bankNotFound = loadError instanceof ApiError && loadError.code === 'BANK_NOT_FOUND'
+      if (!found && (!questionsError.value || bankNotFound)) {
         const resolved = await fetchBankForQuestion()
-        if (resolved == null) return
+        if (resolved == null || pendingSync) return
         if (resolved !== bid) {
+          await replaceQuizRoute(resolved, qid)
+          if (pendingSync) return
           selectedBankId.value = resolved
-          await router.replace({
-            name: 'quiz',
-            query: { bank_id: String(resolved), question_id: String(qid) },
-          })
-          return
+          await loadAllQuestionStubs(resolved, qid)
         }
-        questionsError.value = '题目不在当前题库列表中。'
+        if (!questionsError.value && !questionStubs.value.some((q) => q.id === qid)) {
+          questionsError.value = '题目不在当前题库列表中。'
+        }
       }
       return
     }
@@ -260,6 +273,10 @@ async function syncFromRoute() {
     await loadAllQuestionStubs(fallback, null)
   } finally {
     syncInFlight = false
+    if (pendingSync) {
+      pendingSync = false
+      await syncFromRoute()
+    }
   }
 }
 
@@ -480,9 +497,14 @@ const editUsesOptions = computed(() => {
 })
 
 watch(
-  () => [route.query.bank_id, route.query.question_id],
-  () => {
-    syncFromRoute()
+  () => route.fullPath,
+  (fullPath) => {
+    if (fullPath === replacingRoute) return
+    if (syncInFlight) {
+      pendingSync = true
+      return
+    }
+    return syncFromRoute()
   },
 )
 
