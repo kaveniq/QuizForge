@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
 from quizforge import __version__
+from quizforge.api import answers, banks, documents, issues, questions, records
 from quizforge.config import Settings, load_settings
 from quizforge.domain.schemas import ErrorInfo, ErrorResponse, HealthResponse
 from quizforge.errors import ErrorCode, QuizForgeError
@@ -137,6 +138,11 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
     )
 
     @application.middleware("http")
+    async def auth_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        """Pass requests through in the MVP and provide a hook for future user and admin auth."""
+        return await call_next(request)
+
+    @application.middleware("http")
     async def catch_unexpected_http_error(
         request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
@@ -157,6 +163,13 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
     def health() -> HealthResponse:
         verify_database(active_engine)
         return HealthResponse(version=__version__)
+
+    application.include_router(banks.router)
+    application.include_router(documents.router)
+    application.include_router(questions.router)
+    application.include_router(answers.router)
+    application.include_router(records.router)
+    application.include_router(issues.router)
 
     return application
 
