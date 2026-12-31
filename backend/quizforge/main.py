@@ -1,0 +1,164 @@
+import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
+from tempfile import TemporaryFile
+from traceback import walk_tb
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy.engine import Engine
+from starlette.exceptions import HTTPException
+from starlette.middleware.base import RequestResponseEndpoint
+
+from quizforge import __version__
+from quizforge.config import Settings, load_settings
+from quizforge.domain.schemas import ErrorInfo, ErrorResponse, HealthResponse
+from quizforge.errors import ErrorCode, QuizForgeError
+from quizforge.persistence.database import (
+    SessionLocal,
+    create_database_engine,
+    create_session_factory,
+    engine,
+    verify_database,
+)
+
+logger = logging.getLogger(__name__)
+package_logger = logging.getLogger("quizforge")
+
+
+class _StructuredFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        fields = json.dumps(getattr(record, "fields", {}), ensure_ascii=False, default=str)
+        return f"{super().format(record)} | {fields}"
+
+
+def _configure_file_logging(settings: Settings) -> RotatingFileHandler:
+    settings.logs_dir.mkdir(exist_ok=True)
+    handler = RotatingFileHandler(
+        settings.log_file, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8"
+    )
+    handler.setFormatter(_StructuredFormatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s"))
+    handler.setLevel(settings.log_level)
+    package_logger.setLevel(settings.log_level)
+    package_logger.addHandler(handler)
+    return handler
+
+
+def _error_response(error: QuizForgeError) -> JSONResponse:
+    body = ErrorResponse(
+        error=ErrorInfo(code=error.code, message=error.message, detail=error.detail)
+    )
+    return JSONResponse(status_code=error.status_code, content=body.model_dump(mode="json"))
+
+
+def _exception_fields(error: Exception, code: ErrorCode) -> dict[str, object]:
+    # Frame locations preserve the traceback without paths, SQL arguments or request values.
+    frames = [
+        {"module": frame.f_globals.get("__name__"), "function": frame.f_code.co_name, "line": line}
+        for frame, line in walk_tb(error.__traceback__)
+    ]
+    return {"code": code.value, "exception": type(error).__name__, "stack": frames}
+
+
+async def _handle_quizforge_error(request: Request, error: QuizForgeError) -> JSONResponse:
+    level = logging.ERROR if error.status_code >= 500 else logging.WARNING
+    logger.log(level, "接口错误", extra={"fields": _exception_fields(error, error.code)})
+    return _error_response(error)
+
+
+async def _handle_validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+    details = [
+        {"loc": entry["loc"], "type": entry["type"]}
+        for entry in error.errors()
+    ]
+    logger.warning(
+        "请求校验失败", extra={"fields": _exception_fields(error, ErrorCode.INVALID_INPUT)}
+    )
+    return _error_response(QuizForgeError(ErrorCode.INVALID_INPUT, "请求参数无效", details))
+
+
+async def _handle_unexpected_error(request: Request, error: Exception) -> JSONResponse:
+    logger.error(
+        "接口发生意外错误", extra={"fields": _exception_fields(error, ErrorCode.INTERNAL_ERROR)}
+    )
+    return _error_response(QuizForgeError(ErrorCode.INTERNAL_ERROR, "服务器内部错误"))
+
+
+async def _handle_http_error(request: Request, error: HTTPException) -> JSONResponse:
+    if error.status_code >= 500:
+        return await _handle_unexpected_error(request, error)
+    logger.warning("HTTP 请求无效", extra={"fields": _exception_fields(error, ErrorCode.INVALID_INPUT)})
+    return _error_response(QuizForgeError(ErrorCode.INVALID_INPUT, "请求无效"))
+
+
+def create_app(settings: Settings | None = None, db_engine: Engine | None = None) -> FastAPI:
+    if db_engine is None:
+        db_engine = engine if settings is None else create_database_engine(settings.database_url)
+    active_settings = settings if settings is not None else load_settings()
+    active_engine = db_engine
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        with TemporaryFile(dir=active_settings.data_dir):
+            pass
+        handler = _configure_file_logging(active_settings)
+        try:
+            verify_database(active_engine)
+            if not active_settings.llm_api_key.get_secret_value().strip():
+                logger.warning(
+                    "未配置模型密钥", extra={"fields": {"code": ErrorCode.LLM_UPSTREAM_ERROR.value}}
+                )
+            yield
+        finally:
+            package_logger.removeHandler(handler)
+            handler.close()
+
+    application = FastAPI(
+        title="QuizForge",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        exception_handlers={
+            QuizForgeError: _handle_quizforge_error,
+            RequestValidationError: _handle_validation_error,
+            HTTPException: _handle_http_error,
+            Exception: _handle_unexpected_error,
+        },
+    )
+    application.state.settings = active_settings
+    application.state.session_factory = (
+        SessionLocal if active_engine is engine else create_session_factory(active_engine)
+    )
+
+    @application.middleware("http")
+    async def catch_unexpected_http_error(
+        request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        # Keep the response inside CORS and avoid forwarding raw exceptions to the server log.
+        try:
+            return await call_next(request)
+        except Exception as error:
+            return await _handle_unexpected_error(request, error)
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=active_settings.allowed_origins,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Content-Type"],
+    )
+
+    @application.get("/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        verify_database(active_engine)
+        return HealthResponse(version=__version__)
+
+    return application
+
+
+app = create_app()

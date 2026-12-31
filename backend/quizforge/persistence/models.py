@@ -1,0 +1,148 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    CHAR,
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from quizforge.domain.enums import DocumentStatus, QuestionType, ReviewStatus
+from quizforge.persistence.database import Base
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+class Bank(Base):
+    __tablename__ = "banks"
+    __table_args__ = ({"sqlite_autoincrement": True},)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(50, collation="NOCASE"), unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utc_now, server_default=func.current_timestamp()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utc_now, server_default=func.current_timestamp(), onupdate=utc_now
+    )
+
+
+class Document(Base):
+    __tablename__ = "documents"
+    __table_args__ = (
+        Index("ix_documents_bank_id_created_at", "bank_id", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    bank_id: Mapped[int] = mapped_column(ForeignKey("banks.id", ondelete="CASCADE"))
+    filename: Mapped[str] = mapped_column(String(255))
+    file_hash: Mapped[str] = mapped_column(CHAR(64), unique=True)
+    file_path: Mapped[str] = mapped_column(String(512))
+    status: Mapped[DocumentStatus] = mapped_column(
+        Enum(
+            DocumentStatus,
+            values_callable=lambda members: [member.value for member in members],
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=16,
+        ),
+        default=DocumentStatus.PENDING,
+        server_default=DocumentStatus.PENDING.value,
+    )
+    question_count: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    failed_count: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    extraction_report: Mapped[list[dict[str, str]] | None] = mapped_column(JSON(none_as_null=True))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class Question(Base):
+    __tablename__ = "questions"
+    __table_args__ = (
+        UniqueConstraint("document_id", "order_index"),
+        Index("ix_questions_type", "type"),
+        CheckConstraint(
+            f"answer <> '' OR review_status = '{ReviewStatus.UNVERIFIED.value}'",
+            name="ck_questions_missing_answer_unverified",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    order_index: Mapped[int]
+    question_no: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    type: Mapped[QuestionType] = mapped_column(
+        Enum(
+            QuestionType,
+            values_callable=lambda members: [member.value for member in members],
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=16,
+        )
+    )
+    stem: Mapped[str] = mapped_column(Text)
+    options: Mapped[list[dict[str, str]]] = mapped_column(
+        JSON, default=list, server_default=text("'[]'")
+    )
+    answer: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    analysis: Mapped[str] = mapped_column(Text, default="", server_default="")
+    review_status: Mapped[ReviewStatus] = mapped_column(
+        Enum(
+            ReviewStatus,
+            values_callable=lambda members: [member.value for member in members],
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=16,
+        ),
+        default=ReviewStatus.UNVERIFIED,
+        server_default=ReviewStatus.UNVERIFIED.value,
+    )
+    source_excerpt: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class AnswerRecord(Base):
+    __tablename__ = "answer_records"
+    __table_args__ = (
+        Index("ix_answer_records_question_id_answered_at", "question_id", "answered_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    question_id: Mapped[int] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"))
+    user_answer: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    is_correct: Mapped[bool] = mapped_column(Boolean)
+    answered_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class IssueFlag(Base):
+    __tablename__ = "issue_flags"
+    __table_args__ = (
+        Index("ix_issue_flags_question_id", "question_id"),
+        Index("ix_issue_flags_created_at", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    question_id: Mapped[int] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"))
+    note: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
