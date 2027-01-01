@@ -47,7 +47,7 @@ def test_health(client: TestClient, test_settings: Settings) -> None:
     response = client.get("/health", headers={"Origin": "http://localhost:5173"})
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "version": "0.1.0", "db": "ok"}
+    assert response.json() == {"status": "ok", "version": "0.2.0", "db": "ok"}
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
     assert "未配置模型密钥" in test_settings.log_file.read_text(encoding="utf-8")
 
@@ -355,3 +355,34 @@ def test_init_db_is_idempotent(tmp_path: Path) -> None:
     Base.metadata.create_all(database)
     verify_database(database)
     database.dispose()
+
+
+def test_lifespan_rejects_v010_database_missing_v020_tables(tmp_path: Path) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    from quizforge.main import create_app
+
+    migrations = Path(__file__).resolve().parents[2] / "quizforge" / "persistence" / "migrations"
+    db_path = tmp_path / "pending-migration.db"
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path,
+        database_url=f"sqlite:///{db_path.as_posix()}",
+        llm_api_key="",
+        log_level="INFO",
+        cors_origins="http://localhost:5173",
+    )
+    create_data_directories(settings)
+    engine = create_database_engine(settings.database_url)
+    config = Config()
+    config.set_main_option("script_location", str(migrations).replace("%", "%%"))
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "001")
+    engine.dispose()
+
+    app = create_app(settings, create_database_engine(settings.database_url))
+    with pytest.raises(RuntimeError, match=r"python -m quizforge\.init_db"):
+        with TestClient(app):
+            pass
