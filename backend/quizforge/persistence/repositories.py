@@ -12,14 +12,17 @@ from time import sleep
 from typing import Generic, TypeVar, cast
 
 from pydantic import BaseModel
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, literal, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from quizforge.config import Settings
 from quizforge.domain.schemas import BankResponse, IssueFlagListItem, QuestionResponse, WrongRecord
 from quizforge.persistence.database import Base
-from quizforge.persistence.models import AnswerRecord, Bank, Document, IssueFlag, Question
+from quizforge.persistence.models import (
+    AnswerRecord, Bank, Document, ExtractionFailureRecord, IssueFlag, Question,
+)
 
 Entity = TypeVar("Entity", bound=Base)
 BACKUP_RETENTION = 10
@@ -127,6 +130,20 @@ class BankRepository(_Repository[Bank]):
 class DocumentRepository(_Repository[Document]):
     model = Document
 
+    def create_for_import(self, bank_id: int, filename: str, file_hash: str) -> Document | None:
+        # SQLite starts this as a write, including when the bank is gone or the hash is taken.
+        statement = (
+            insert(Document)
+            .from_select(
+                ["bank_id", "filename", "file_hash", "file_path"],
+                select(Bank.id, literal(filename), literal(file_hash), literal(""))
+                .where(Bank.id == bank_id),
+            )
+            .on_conflict_do_nothing(index_elements=[Document.file_hash])
+            .returning(Document)
+        )
+        return self.session.scalars(statement).one_or_none()
+
     def get_by_hash(self, file_hash: str) -> Document | None:
         return self.session.scalar(
             select(Document).where(Document.file_hash == file_hash).order_by(Document.id)
@@ -155,6 +172,12 @@ class QuestionRepository(_Repository[Question]):
     def create_many(self, questions: Iterable[Question]) -> None:
         self.session.add_all(questions)
         self.session.flush()
+
+    def next_order_index(self, document_id: int) -> int:
+        last = self.session.scalar(
+            select(func.max(Question.order_index)).where(Question.document_id == document_id)
+        )
+        return (last or 0) + 1
 
     def get_detail(self, question_id: int) -> QuestionResponse | None:
         row = self.session.execute(
@@ -185,6 +208,52 @@ class QuestionRepository(_Repository[Question]):
         return select(
             Question.__table__, Document.bank_id, Document.filename.label("source_filename")
         ).join(Document, Document.id == Question.document_id)
+
+
+class ExtractionFailureRepository(_Repository[ExtractionFailureRecord]):
+    model = ExtractionFailureRecord
+
+    def create_many(self, failures: Iterable[ExtractionFailureRecord]) -> None:
+        self.session.add_all(failures)
+        self.session.flush()
+
+    def counts(self, document_ids: Iterable[int]) -> dict[int, tuple[int, int]]:
+        rows = self.session.execute(
+            select(
+                ExtractionFailureRecord.document_id,
+                func.count(),
+                func.count(ExtractionFailureRecord.recovered_question_id),
+            ).where(ExtractionFailureRecord.document_id.in_(document_ids))
+            .group_by(ExtractionFailureRecord.document_id)
+        )
+        return {document_id: (total, recovered) for document_id, total, recovered in rows}
+
+    def list(self, document_id: int, skip: int, limit: int) -> list[ExtractionFailureRecord]:
+        return list(self.session.scalars(
+            select(ExtractionFailureRecord)
+            .where(ExtractionFailureRecord.document_id == document_id)
+            .order_by(ExtractionFailureRecord.id)
+            .offset(skip)
+            .limit(limit)
+        ))
+
+    def lock_for_recovery(
+        self, document_id: int, failure_id: int,
+    ) -> ExtractionFailureRecord | None:
+        scope = (
+            (ExtractionFailureRecord.document_id == document_id)
+            & (ExtractionFailureRecord.id == failure_id)
+        )
+        # A write as the transaction's first statement takes SQLite's writer lock
+        # before reading either the current recovery or the next question position.
+        self.session.execute(
+            update(ExtractionFailureRecord)
+            .where(scope, ExtractionFailureRecord.recovered_question_id.is_(None))
+            .values(recovered_question_id=None)
+        )
+        return self.session.scalar(
+            select(ExtractionFailureRecord).where(scope).execution_options(populate_existing=True)
+        )
 
 
 class AnswerRecordRepository(_Repository[AnswerRecord]):

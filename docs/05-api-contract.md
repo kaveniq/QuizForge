@@ -112,6 +112,16 @@
 
 响应 `200`：`{ "items": [ { "id", "filename", "status", "question_count", "failed_count", "created_at" } ], "total", "skip", "limit" }`，按 `created_at DESC`。
 
+v0.2.0 列表每项另含 `bank_id`、`pending_count`（有明细且尚未补录）、`recovered_count`（已补录）、`unavailable_count`（历史计数中缺少明细的条数）。`question_count` 和 `failed_count` 仍表示初次导入结果。
+
+### GET `/api/v1/documents/{document_id}/extraction-failures`
+
+响应 `200` 为 `{ "document", "items", "total", "skip", "limit" }`。`document` 含文档列表字段；`items` 按失败 ID 升序分页，每项含 `id`、`reason`、`excerpt`、`source_excerpt`、`recognized`、`status`、`recovered_question_id`。`recognized` 含 `question_no`、`type`、`stem`、`options`、`answer`、`analysis`，不可用字段为 `null`。`source_excerpt` 与已补录题 ID 缺失时为 `null`。`status` 为 `pending` 或 `recovered`。文档不存在返回 `404 DOCUMENT_NOT_FOUND`。
+
+### POST `/api/v1/documents/{document_id}/extraction-failures/{failure_id}/recover`
+
+请求为订正后的 `type`、`stem`、`options`、`answer`、`analysis`。题号与原文由失败记录提供。响应 `200` 为 `{ "failure", "question" }`，返回已补录的明细与题目详情。已补录条目重试返回同一题，修改题目使用现有 PATCH。文档不存在、失败 ID 不存在或归属不符返回 `404 DOCUMENT_NOT_FOUND`。题型规则不满足时返回 `422 QUESTION_VALIDATION_FAILED`，不写入数据。
+
 ### DELETE `/api/v1/documents/{document_id}`
 
 用途：删除失败或错误导入的文档（重传前清理），事务提交后同步清理磁盘上传文件。
@@ -208,7 +218,7 @@
 
 ### GET `/health`
 
-响应 `200`：`{ "status": "ok", "version": "0.1.0", "db": "ok" }`
+响应 `200`：`{ "status": "ok", "version": "0.2.0", "db": "ok" }`
 
 ## 8. 实现约束
 

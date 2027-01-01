@@ -5,45 +5,55 @@ import logging
 import re
 from datetime import UTC
 from hashlib import sha256
+from math import isfinite
 from ntpath import splitdrive
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import NoReturn
 from unicodedata import normalize
 
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from quizforge.config import Settings
-from quizforge.domain.enums import DocumentStatus
+from quizforge.domain.enums import DocumentStatus, ExtractionFailureStatus, QuestionType
 from quizforge.domain.schemas import (
     DocumentDeleteResponse,
     DocumentImportResponse,
+    DocumentRecoverySummary,
     DocumentResponse,
-    DocumentSummary,
     ExtractionFailure,
+    ExtractionFailureDetail,
+    ExtractionFailurePage,
     Page,
     QuestionCandidate,
     QuestionPreview,
+    QuestionRecoveryInput,
+    QuestionRecoveryResponse,
+    QuestionRecoverySubmission,
+    RecognizedQuestion,
 )
-from quizforge.domain.validators import resolve_review_status, validate_question
+from quizforge.domain.validators import (
+    resolve_review_status, validate_question, validate_question_or_raise,
+)
 from quizforge.errors import ErrorCode, QuizForgeError
 from quizforge.ingestion.base_parser import ParserRegistry
 from quizforge.ingestion.chunker import chunk_text
 from quizforge.ingestion.docx_parser import DocxParser
 from quizforge.ingestion.llm_client import LLMClient, OpenAICompatibleClient
-from quizforge.persistence.models import Bank, Document, Question
+from quizforge.persistence.models import Bank, Document, ExtractionFailureRecord, Question
 from quizforge.persistence.repositories import (
     BankRepository,
     DocumentRepository,
+    ExtractionFailureRepository,
     QuestionRepository,
     backup_database,
 )
 
 logger = logging.getLogger(__name__)
 
-DocumentListResponse = Page[DocumentSummary]
+DocumentListResponse = Page[DocumentRecoverySummary]
 
 # These lengths come from the API and report contracts.
 _PREVIEW_LIMIT = 10
@@ -65,7 +75,16 @@ def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError(f"不是合法的 JSON 常量：{value}")
 
 
-def _source_excerpt(chunk: str, question_no: str, stem: str = "") -> str:
+def _finite_json_number(value: str) -> float:
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError("抽取结果包含超出范围的数字")
+    return number
+
+
+def _source_excerpt(
+    chunk: str, question_no: str, stem: str = "", *, allow_fallback: bool = True,
+) -> str:
     numbered = list(_QUESTION_NUMBER.finditer(chunk))
     stem = stem.strip()
     position = chunk.find(stem) if stem else -1
@@ -85,10 +104,43 @@ def _source_excerpt(chunk: str, question_no: str, stem: str = "") -> str:
         if normalize("NFKC", number) == question_no:
             boundary = numbered[index + 1].start() if index + 1 < len(numbered) else len(chunk)
             return chunk[match.start():boundary].strip()
-    return chunk.lstrip().partition("\n")[0]
+    return chunk.lstrip().partition("\n")[0] if allow_fallback else ""
 
 
-def _validate_candidate(index: int, raw: object) -> QuestionCandidate | ExtractionFailure:
+class _CapturedFailure(ExtractionFailure):
+    source_excerpt: str | None = None
+    recognized: RecognizedQuestion | None = None
+
+    def to_record(self, document_id: int) -> ExtractionFailureRecord:
+        return ExtractionFailureRecord(
+            document_id=document_id,
+            reason=self.reason,
+            excerpt=self.excerpt,
+            source_excerpt=self.source_excerpt,
+            recognized=self.recognized.model_dump() if self.recognized is not None else None,
+        )
+
+
+def _capture_failure(
+    chunk: str, raw: object, reason: str, excerpt: str,
+) -> _CapturedFailure:
+    recognized = RecognizedQuestion.model_validate(raw) if isinstance(raw, dict) else None
+    question_no = recognized.question_no if recognized is not None else None
+    stem = recognized.stem if recognized is not None else None
+    source = _source_excerpt(
+        chunk,
+        question_no if isinstance(question_no, str) else "",
+        stem if isinstance(stem, str) else "",
+        allow_fallback=False,
+    )
+    return _CapturedFailure(
+        reason=reason, excerpt=excerpt, source_excerpt=source or None, recognized=recognized,
+    )
+
+
+def _validate_candidate(
+    index: int, raw: object, chunk: str,
+) -> QuestionCandidate | _CapturedFailure:
     stem = raw.get("stem") if isinstance(raw, dict) else None
     excerpt = stem[:_REPORT_EXCERPT_LENGTH] if isinstance(stem, str) else ""
     violations = validate_question(raw) if isinstance(raw, dict) else []
@@ -98,7 +150,8 @@ def _validate_candidate(index: int, raw: object) -> QuestionCandidate | Extracti
                 "抽取题目校验失败",
                 extra={"fields": {"index": index, "rule": violation.code}},
             )
-        return ExtractionFailure(
+        return _capture_failure(
+            chunk, raw,
             reason="；".join(f"{violation.code}: {violation.message}" for violation in violations),
             excerpt=excerpt,
         )
@@ -107,7 +160,8 @@ def _validate_candidate(index: int, raw: object) -> QuestionCandidate | Extracti
     except ValidationError as error:
         logger.warning("抽取题目结构无效", extra={"fields": {"index": index, "rule": "schema"}})
         errors = error.errors(include_url=False, include_context=False, include_input=False)
-        return ExtractionFailure(
+        return _capture_failure(
+            chunk, raw,
             reason="；".join(
                 f"{'.'.join(map(str, item['loc'])) or 'question'}: {item['msg']}" for item in errors
             ),
@@ -128,6 +182,7 @@ class ExtractionService:
         self._banks = BankRepository(session)
         self._documents = DocumentRepository(session)
         self._questions = QuestionRepository(session)
+        self._failures = ExtractionFailureRepository(session)
         if parser_registry is None:
             parser_registry = ParserRegistry()
             parser_registry.register(DocxParser())
@@ -155,44 +210,52 @@ class ExtractionService:
                 }
                 logger.info("开始导入文档", extra={"fields": log_fields})
                 self._check_duplicate(file_hash)
-
-                document = Document(
-                    bank_id=bank_id,
-                    filename=filename,
-                    file_hash=file_hash,
-                    file_path="",
-                    status=DocumentStatus.PENDING,
-                )
-                try:
-                    self._documents.create(document)
-                except IntegrityError:
-                    # A competing import may win between the lookup and the insert.
-                    self._session.rollback()
-                    self._check_duplicate(file_hash)
-                    raise
+                # End the preliminary read before parsing or calling the model.
+                self._session.rollback()
 
                 uploads = self._upload_directory()
                 uploads.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=uploads) as staging:
+                    staged_path = Path(staging) / f"0_{filename}"
+                    staged_path.write_bytes(content)
+                    text = parser.parse(staged_path)
+                questions, failures = self._execute_extraction(text)
+
+                document = self._documents.create_for_import(bank_id, filename, file_hash)
+                if document is None:
+                    self._require_bank(bank_id)
+                    self._check_duplicate(file_hash)
+                    raise RuntimeError("未能写入导入文档")
+
                 path = uploads / f"{document.id}_{filename}"
                 with path.open("xb") as upload:
                     saved_path = path
                     upload.write(content)
                 document.file_path = path.relative_to(uploads.parent).as_posix()
 
-                text = parser.parse(path)
-                questions, report = self._execute_extraction(document.id, text)
-                if not questions and not report:
-                    report.append(ExtractionFailure(reason=_NO_VALID_QUESTIONS, excerpt=""))
+                if not questions and not failures:
+                    failures.append(_CapturedFailure(
+                        reason=_NO_VALID_QUESTIONS,
+                        excerpt="",
+                        source_excerpt=text or None,
+                    ))
+                report = [
+                    ExtractionFailure(reason=failure.reason, excerpt=failure.excerpt)
+                    for failure in failures
+                ]
                 document.question_count = len(questions)
                 document.failed_count = len(report)
                 document.extraction_report = [failure.model_dump() for failure in report]
                 if questions:
                     document.status = DocumentStatus.PARTIAL if report else DocumentStatus.SUCCESS
+                    for question in questions:
+                        question.document_id = document.id
                     self._questions.create_many(questions)
                 else:
                     document.status = DocumentStatus.FAILED
                     document.error_message = _NO_VALID_QUESTIONS
                 self._documents.update(document)
+                self._failures.create_many(failure.to_record(document.id) for failure in failures)
 
                 response = DocumentImportResponse(
                     document=DocumentResponse.model_validate(document),
@@ -241,8 +304,9 @@ class ExtractionService:
         try:
             self._require_bank(bank_id)
             items, total = self._documents.list(bank_id, skip=skip, limit=limit)
+            counts = self._failures.counts(item.id for item in items)
             return DocumentListResponse(
-                items=[DocumentSummary.model_validate(item) for item in items],
+                items=[self._document_summary(item, counts.get(item.id, (0, 0))) for item in items],
                 total=total,
                 skip=skip,
                 limit=limit,
@@ -251,13 +315,123 @@ class ExtractionService:
             self._session.rollback()
             raise
 
+    def list_extraction_failures(
+        self, document_id: int, skip: int = 0, limit: int = 20,
+    ) -> ExtractionFailurePage:
+        try:
+            document = self._documents.get(document_id)
+            if document is None:
+                raise self._document_not_found(document_id)
+            counts = self._failures.counts([document_id]).get(document_id, (0, 0))
+            return ExtractionFailurePage(
+                document=self._document_summary(document, counts),
+                items=[
+                    self._failure_detail(item)
+                    for item in self._failures.list(document_id, skip, limit)
+                ],
+                total=counts[0],
+                skip=skip,
+                limit=limit,
+            )
+        except Exception:
+            self._session.rollback()
+            raise
+
+    def recover_failure(
+        self, document_id: int, failure_id: int, payload: QuestionRecoverySubmission | None,
+    ) -> QuestionRecoveryResponse:
+        try:
+            failure = self._failures.lock_for_recovery(document_id, failure_id)
+            if failure is None:
+                raise self._document_not_found(document_id, failure_id)
+            question_id = failure.recovered_question_id
+            if question_id is None:
+                question_id = self._append_corrected_question(failure, payload)
+            question = self._questions.get_detail(question_id)
+            if question is None:
+                raise RuntimeError("失败明细关联的题目不存在")
+            response = QuestionRecoveryResponse(failure=self._failure_detail(failure), question=question)
+            self._session.commit()
+            return response
+        except Exception:
+            self._session.rollback()
+            raise
+
+    def _append_corrected_question(
+        self, failure: ExtractionFailureRecord, payload: QuestionRecoverySubmission | None,
+    ) -> int:
+        try:
+            candidate = QuestionRecoveryInput.model_validate(payload.root if payload is not None else None)
+        except ValidationError as error:
+            details = [
+                {"loc": ["body", *entry["loc"]], "type": entry["type"]}
+                for entry in error.errors()
+            ]
+            raise QuizForgeError(ErrorCode.INVALID_INPUT, "请求参数无效", detail=details) from error
+        fields = candidate.model_dump()
+        validate_question_or_raise(fields)
+        question_no = (failure.recognized or {}).get("question_no")
+        question = self._questions.create(Question(
+            document_id=failure.document_id,
+            order_index=self._questions.next_order_index(failure.document_id),
+            question_no=question_no if isinstance(question_no, str) else "",
+            type=QuestionType(candidate.type),
+            stem=candidate.stem,
+            options=fields["options"],
+            answer=candidate.answer,
+            analysis=candidate.analysis,
+            review_status=resolve_review_status(candidate.answer, edited=True),
+            source_excerpt=failure.source_excerpt or "",
+        ))
+        failure.recovered_question_id = question.id
+        self._failures.update(failure)
+        return question.id
+
+    @staticmethod
+    def _document_summary(
+        document: Document, counts: tuple[int, int],
+    ) -> DocumentRecoverySummary:
+        total, recovered = counts
+        return DocumentRecoverySummary(
+            **DocumentResponse.model_validate(document).model_dump(),
+            pending_count=total - recovered,
+            recovered_count=recovered,
+            unavailable_count=max(document.failed_count - total, 0),
+        )
+
+    @staticmethod
+    def _failure_detail(failure: ExtractionFailureRecord) -> ExtractionFailureDetail:
+        question_id = failure.recovered_question_id
+        return ExtractionFailureDetail(
+            id=failure.id,
+            reason=failure.reason,
+            excerpt=failure.excerpt,
+            source_excerpt=failure.source_excerpt,
+            recognized=RecognizedQuestion.model_validate(failure.recognized or {}),
+            status=(
+                ExtractionFailureStatus.PENDING if question_id is None
+                else ExtractionFailureStatus.RECOVERED
+            ),
+            recovered_question_id=question_id,
+        )
+
+    @staticmethod
+    def _document_not_found(document_id: int, failure_id: int | None = None) -> QuizForgeError:
+        if failure_id is None:
+            return QuizForgeError(
+                ErrorCode.DOCUMENT_NOT_FOUND, "文档不存在", detail={"document_id": document_id},
+            )
+        return QuizForgeError(
+            ErrorCode.DOCUMENT_NOT_FOUND,
+            "文档或失败明细不存在",
+            detail={"document_id": document_id, "failure_id": failure_id},
+        )
+
     def delete_document(self, document_id: int) -> DocumentDeleteResponse:
         try:
             document = self._documents.get(document_id)
             if document is None:
-                raise QuizForgeError(
-                    ErrorCode.DOCUMENT_NOT_FOUND, "文档不存在", detail={"document_id": document_id}
-                )
+                raise self._document_not_found(document_id)
             file_path = document.file_path
             cascade = self._documents.delete(document)
             self._session.commit()
@@ -279,10 +453,10 @@ class ExtractionService:
         return DocumentDeleteResponse(deleted=True, deleted_questions=cascade.deleted_questions)
 
     def _execute_extraction(
-        self, document_id: int, text: str
-    ) -> tuple[list[Question], list[ExtractionFailure]]:
+        self, text: str
+    ) -> tuple[list[Question], list[_CapturedFailure]]:
         questions: list[Question] = []
-        report: list[ExtractionFailure] = []
+        report: list[_CapturedFailure] = []
         seen: set[str] = set()
         chunks = chunk_text(text, self._settings.extract_chunk_chars, self._settings.extract_chunk_overlap)
         for chunk in chunks:
@@ -291,13 +465,13 @@ class ExtractionService:
             for candidate in candidates:
                 stem_key = "".join(normalize("NFKC", candidate.stem).casefold().split())
                 if stem_key in seen:
-                    report.append(ExtractionFailure(
-                        reason="duplicate", excerpt=candidate.stem[:_REPORT_EXCERPT_LENGTH]
+                    report.append(_capture_failure(
+                        chunk, candidate.model_dump(mode="json"), "duplicate",
+                        candidate.stem[:_REPORT_EXCERPT_LENGTH],
                     ))
                     continue
                 seen.add(stem_key)
                 questions.append(Question(
-                    document_id=document_id,
                     order_index=len(questions) + 1,
                     question_no=candidate.question_no,
                     type=candidate.type,
@@ -310,16 +484,18 @@ class ExtractionService:
                 ))
         return questions, report
 
-    def _extract_chunk(self, chunk: str) -> tuple[list[QuestionCandidate], list[ExtractionFailure]]:
+    def _extract_chunk(self, chunk: str) -> tuple[list[QuestionCandidate], list[_CapturedFailure]]:
         validation_error: str | None = None
-        report: list[ExtractionFailure] = []
+        report: list[_CapturedFailure] = []
         for _ in range(self._settings.llm_max_retries + 1):
             if validation_error is None:
                 raw = self._llm_client.extract(chunk)
             else:
                 raw = self._llm_client.extract(chunk, validation_error=validation_error)
             try:
-                payload = json.loads(raw, parse_constant=_reject_json_constant)
+                payload = json.loads(
+                    raw, parse_constant=_reject_json_constant, parse_float=_finite_json_number,
+                )
                 if not isinstance(payload, dict):
                     raise ValueError("抽取结果必须是 JSON 对象")
                 candidates, skipped = payload.get("questions"), payload.get("skipped")
@@ -328,15 +504,19 @@ class ExtractionService:
             except ValueError as error:
                 validation_error = str(error)
                 report = [
-                    ExtractionFailure(reason=validation_error, excerpt=chunk[:_REPORT_EXCERPT_LENGTH])
+                    _CapturedFailure(
+                        reason=validation_error,
+                        excerpt=chunk[:_REPORT_EXCERPT_LENGTH],
+                        source_excerpt=chunk,
+                    )
                 ]
                 continue
 
             valid: list[QuestionCandidate] = []
-            failures: list[ExtractionFailure] = []
+            failures: list[_CapturedFailure] = []
             for index, candidate in enumerate(candidates, start=1):
-                result = _validate_candidate(index, candidate)
-                if isinstance(result, ExtractionFailure):
+                result = _validate_candidate(index, candidate, chunk)
+                if isinstance(result, _CapturedFailure):
                     failures.append(result)
                 else:
                     valid.append(result)
@@ -346,12 +526,11 @@ class ExtractionService:
                 question_no = item.get("question_no") if isinstance(item, dict) else None
                 if isinstance(reason, str) and reason.strip():
                     excerpt = _source_excerpt(chunk, question_no) if isinstance(question_no, str) else ""
-                    failures.append(ExtractionFailure(
-                        reason=reason,
-                        excerpt=excerpt[:_REPORT_EXCERPT_LENGTH],
+                    failures.append(_capture_failure(
+                        chunk, item, reason, excerpt[:_REPORT_EXCERPT_LENGTH],
                     ))
                 else:
-                    failures.append(ExtractionFailure(reason="skipped 条目缺少有效原因", excerpt=""))
+                    failures.append(_capture_failure(chunk, item, "skipped 条目缺少有效原因", ""))
             if valid or not candidates:
                 return valid, failures or report
             report = failures

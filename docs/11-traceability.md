@@ -22,6 +22,15 @@
 | FR-08 作答记录与错题 | `services/record_service.py`、`api/records.py` | GET `/records/wrong` | answer_records | `service/test_quiz_record_service.py`（T-S09 `test_wrong_list_excludes_question_later_answered_correctly`、T-S10 `test_wrong_list_same_question_wrong_twice_appears_once_with_latest`）；`api/test_answers_api.py`（`test_wrong_records_pagination_and_bank_filter`） | ✅ |
 | FR-09 异常标记 | `services/issue_service.py`、`api/issues.py` | POST/GET `/issues`、DELETE `/issues/{id}` | issue_flags | `service/test_issue_service.py`（T-S11 `test_flag_same_question_twice_creates_two_records_and_keeps_question_unchanged`、`test_delete_issue_removes_only_flag_and_keeps_question`）；`api/test_issues_api.py`（T-A07 `test_delete_issue_not_found_returns_404`、`test_list_issues_returns_paginated_desc_with_provenance`） | ✅ |
 
+### v0.2.0 文档失败明细与订正补录
+
+| 需求 | 接口或入口 | 回归验收 |
+|---|---|---|
+| FR-02、FR-04 | GET `/banks/{id}/documents`、GET `/documents/{id}/extraction-failures`、DELETE `/documents/{id}` | `api/test_document_recovery_v020.py` 中的计数、分页字段和级联删除用例 |
+| FR-05、FR-06、NFR-03 | POST `/documents/{id}/extraction-failures/{failure_id}/recover` | `api/test_document_recovery_v020.py` 中的校验失败与重试用例。并发提交同一明细最多入库一题，由独立 QA 覆盖 |
+| FR-03、NFR-03 | POST `/documents` | `api/test_documents_api.py::test_upload_duplicate_docx_returns_409`。另由独立 QA 覆盖相同文件并发导入，一次成功、一次返回 409，且仅落库一份 |
+| FR-02、NFR-03、NFR-08 | `python -m quizforge.init_db`、GET `/health` | `api/test_document_recovery_v020.py::test_v020_legacy_migration_imports_report_rows_without_source_excerpt`，另在隔离库核对待迁移启动提示、非标准基线拒绝和健康检查版本 |
+
 ## 2. 非功能需求追踪
 
 | 需求 | 落地方式 | 核对方式 | 状态 |

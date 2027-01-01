@@ -8,7 +8,7 @@ quizforge/
 │   ├── quizforge/
 │   │   ├── __init__.py
 │   │   ├── main.py               # FastAPI 实例、中间件、异常处理、路由注册
-│   │   ├── init_db.py            # 数据库初始化入口（建表 + 外键约束校验）
+│   │   ├── init_db.py            # 显式数据库初始化与 Alembic 升级入口
 │   │   ├── config.py             # 配置读取（pydantic-settings）
 │   │   ├── errors.py             # 错误码枚举、业务异常类
 │   │   ├── domain/
@@ -24,7 +24,8 @@ quizforge/
 │   │   ├── persistence/
 │   │   │   ├── database.py       # engine / SessionLocal / Base
 │   │   │   ├── models.py         # ORM 模型
-│   │   │   └── repositories.py   # BankRepo, DocumentRepo, QuestionRepo, ...
+│   │   │   ├── repositories.py   # 题库、文档、题目和抽取失败明细的数据访问
+│   │   │   └── migrations/       # Alembic 环境与 versions/ 迁移脚本
 │   │   ├── services/
 │   │   │   ├── bank_service.py
 │   │   │   ├── extraction_service.py
@@ -48,8 +49,8 @@ quizforge/
 ├── frontend/
 │   ├── src/
 │   │   ├── api/client.js
-│   │   ├── views/                # BankView, QuizView, IssueView, WrongView
-│   │   └── components/           # QuestionCard, SingleChoice, MultiChoice, JudgeChoice
+│   │   ├── views/                # BankView, DocumentView, QuizView, IssueView, WrongView
+│   │   └── components/           # QuestionCard, QuestionEditor 和各题型组件
 │   └── package.json
 ├── docs/
 ├── AGENTS.md
@@ -120,6 +121,7 @@ quizforge/
 | fastapi / uvicorn | Web 框架与服务器 | |
 | pydantic / pydantic-settings | 校验与配置 | v2 |
 | sqlalchemy | ORM | 2.x |
+| alembic | 数据库迁移 | v0.2.0 起使用，1.16.x |
 | python-docx | docx 解析 | |
 | openai | LLM 客户端（OpenAI 兼容） | 仅用于兼容协议 |
 | python-multipart | 文件上传 | |
