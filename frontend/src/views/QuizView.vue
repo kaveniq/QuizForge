@@ -601,19 +601,6 @@ onMounted(async () => {
   font-size: 0.95rem;
 }
 
-.banner {
-  margin-bottom: 1rem;
-  padding: 0.75rem 1rem;
-  border-radius: var(--qf-radius);
-  font-size: 0.95rem;
-}
-
-.banner--ok {
-  background: var(--qf-success-bg);
-  color: var(--qf-success);
-  border: 1px solid #bbf7d0;
-}
-
 .panel {
   margin-bottom: 1rem;
   padding: 1rem 1.25rem;

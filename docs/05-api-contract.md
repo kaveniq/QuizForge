@@ -218,7 +218,7 @@ v0.2.0 列表每项另含 `bank_id`、`pending_count`（有明细且尚未补录
 
 ### GET `/health`
 
-响应 `200`：`{ "status": "ok", "version": "0.1.0", "db": "ok" }`
+响应 `200`：`{ "status": "ok", "version": "0.2.0", "db": "ok" }`
 
 ## 8. 实现约束
 

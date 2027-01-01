@@ -106,6 +106,19 @@ code {
   color: var(--qf-danger);
 }
 
+.banner {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--qf-radius);
+  font-size: 0.95rem;
+}
+
+.banner--ok {
+  background: var(--qf-success-bg);
+  color: var(--qf-success);
+  border: 1px solid #bbf7d0;
+}
+
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity 0.15s ease;

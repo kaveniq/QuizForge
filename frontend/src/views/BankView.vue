@@ -614,17 +614,7 @@ onMounted(async () => {
 }
 
 .banner {
-  margin-bottom: 1rem;
-  padding: 0.75rem 1rem;
-  border-radius: var(--qf-radius);
-  font-size: 0.95rem;
   white-space: pre-wrap;
-}
-
-.banner--ok {
-  background: var(--qf-success-bg);
-  color: var(--qf-success);
-  border: 1px solid #bbf7d0;
 }
 
 .panel {

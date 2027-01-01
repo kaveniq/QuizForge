@@ -20,6 +20,7 @@ from quizforge.config import Settings, load_settings
 from quizforge.domain.schemas import ErrorInfo, ErrorResponse, HealthResponse
 from quizforge.errors import ErrorCode, QuizForgeError
 from quizforge.persistence.database import (
+    Base,
     SessionLocal,
     create_database_engine,
     create_session_factory,
@@ -104,11 +105,15 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        if not active_settings.data_dir.is_dir():
+            raise RuntimeError(
+                "数据目录不存在。请确认配置后在 backend 目录运行 python -m quizforge.init_db"
+            )
         with TemporaryFile(dir=active_settings.data_dir):
             pass
         handler = _configure_file_logging(active_settings)
         try:
-            verify_database(active_engine)
+            verify_database(active_engine, required_tables=Base.metadata.tables.keys())
             if not active_settings.llm_api_key.get_secret_value().strip():
                 logger.warning(
                     "未配置模型密钥", extra={"fields": {"code": ErrorCode.LLM_UPSTREAM_ERROR.value}}

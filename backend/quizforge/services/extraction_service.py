@@ -8,12 +8,12 @@ from hashlib import sha256
 from math import isfinite
 from ntpath import splitdrive
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import NoReturn
 from unicodedata import normalize
 
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from quizforge.config import Settings
@@ -210,32 +210,29 @@ class ExtractionService:
                 }
                 logger.info("开始导入文档", extra={"fields": log_fields})
                 self._check_duplicate(file_hash)
-
-                document = Document(
-                    bank_id=bank_id,
-                    filename=filename,
-                    file_hash=file_hash,
-                    file_path="",
-                    status=DocumentStatus.PENDING,
-                )
-                try:
-                    self._documents.create(document)
-                except IntegrityError:
-                    # A competing import may win between the lookup and the insert.
-                    self._session.rollback()
-                    self._check_duplicate(file_hash)
-                    raise
+                # End the preliminary read before parsing or calling the model.
+                self._session.rollback()
 
                 uploads = self._upload_directory()
                 uploads.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=uploads) as staging:
+                    staged_path = Path(staging) / f"0_{filename}"
+                    staged_path.write_bytes(content)
+                    text = parser.parse(staged_path)
+                questions, failures = self._execute_extraction(text)
+
+                document = self._documents.create_for_import(bank_id, filename, file_hash)
+                if document is None:
+                    self._require_bank(bank_id)
+                    self._check_duplicate(file_hash)
+                    raise RuntimeError("未能写入导入文档")
+
                 path = uploads / f"{document.id}_{filename}"
                 with path.open("xb") as upload:
                     saved_path = path
                     upload.write(content)
                 document.file_path = path.relative_to(uploads.parent).as_posix()
 
-                text = parser.parse(path)
-                questions, failures = self._execute_extraction(document.id, text)
                 if not questions and not failures:
                     failures.append(_CapturedFailure(
                         reason=_NO_VALID_QUESTIONS,
@@ -251,6 +248,8 @@ class ExtractionService:
                 document.extraction_report = [failure.model_dump() for failure in report]
                 if questions:
                     document.status = DocumentStatus.PARTIAL if report else DocumentStatus.SUCCESS
+                    for question in questions:
+                        question.document_id = document.id
                     self._questions.create_many(questions)
                 else:
                     document.status = DocumentStatus.FAILED
@@ -454,7 +453,7 @@ class ExtractionService:
         return DocumentDeleteResponse(deleted=True, deleted_questions=cascade.deleted_questions)
 
     def _execute_extraction(
-        self, document_id: int, text: str
+        self, text: str
     ) -> tuple[list[Question], list[_CapturedFailure]]:
         questions: list[Question] = []
         report: list[_CapturedFailure] = []
@@ -473,7 +472,6 @@ class ExtractionService:
                     continue
                 seen.add(stem_key)
                 questions.append(Question(
-                    document_id=document_id,
                     order_index=len(questions) + 1,
                     question_no=candidate.question_no,
                     type=candidate.type,

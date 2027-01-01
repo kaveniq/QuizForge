@@ -12,7 +12,8 @@ from time import sleep
 from typing import Generic, TypeVar, cast
 
 from pydantic import BaseModel
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import Select, func, literal, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -128,6 +129,20 @@ class BankRepository(_Repository[Bank]):
 
 class DocumentRepository(_Repository[Document]):
     model = Document
+
+    def create_for_import(self, bank_id: int, filename: str, file_hash: str) -> Document | None:
+        # SQLite starts this as a write, including when the bank is gone or the hash is taken.
+        statement = (
+            insert(Document)
+            .from_select(
+                ["bank_id", "filename", "file_hash", "file_path"],
+                select(Bank.id, literal(filename), literal(file_hash), literal(""))
+                .where(Bank.id == bank_id),
+            )
+            .on_conflict_do_nothing(index_elements=[Document.file_hash])
+            .returning(Document)
+        )
+        return self.session.scalars(statement).one_or_none()
 
     def get_by_hash(self, file_hash: str) -> Document | None:
         return self.session.scalar(

@@ -1,6 +1,7 @@
 import sqlite3
+from collections.abc import Collection
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import ConnectionPoolEntry
@@ -40,10 +41,15 @@ def create_session_factory(database_engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=database_engine, expire_on_commit=False)
 
 
-def verify_database(database_engine: Engine) -> None:
+def verify_database(database_engine: Engine, *, required_tables: Collection[str] = ()) -> None:
     with database_engine.connect() as connection:
         if connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() != 1:
             raise RuntimeError("SQLite 未启用外键约束")
+        if required_tables and not set(required_tables).issubset(inspect(connection).get_table_names()):
+            raise RuntimeError(
+                "数据库尚未初始化或需要迁移。请按 README 备份后在 backend 目录运行 "
+                "python -m quizforge.init_db"
+            )
 
 
 engine = create_database_engine(load_settings().database_url)

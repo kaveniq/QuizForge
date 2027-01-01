@@ -117,7 +117,7 @@ watch(documentId, () => {
       <button type="button" :disabled="loading || saving" @click="loadPage(skip)">重新加载</button>
     </p>
     <p v-if="loading" class="state state--loading" role="status">正在读取失败明细…</p>
-    <p v-if="feedback" class="state state--success" role="status">{{ feedback }}</p>
+    <div v-if="feedback" class="banner banner--ok" role="status">{{ feedback }}</div>
 
     <template v-if="page">
       <h2>失败明细</h2>
