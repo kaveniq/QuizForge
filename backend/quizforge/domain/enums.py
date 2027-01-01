@@ -17,3 +17,8 @@ class DocumentStatus(str, Enum):
     SUCCESS = "success"
     PARTIAL = "partial"
     FAILED = "failed"
+
+
+class ExtractionFailureStatus(str, Enum):
+    PENDING = "pending"
+    RECOVERED = "recovered"

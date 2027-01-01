@@ -1,9 +1,9 @@
 from datetime import UTC, datetime
 from typing import Annotated, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PlainSerializer, RootModel, field_validator
 
-from quizforge.domain.enums import DocumentStatus, QuestionType, ReviewStatus
+from quizforge.domain.enums import DocumentStatus, ExtractionFailureStatus, QuestionType, ReviewStatus
 from quizforge.errors import ErrorCode
 
 T = TypeVar("T")
@@ -91,6 +91,33 @@ class DocumentResponse(DocumentSummary):
     bank_id: int
 
 
+class DocumentRecoverySummary(DocumentResponse):
+    pending_count: int
+    recovered_count: int
+    unavailable_count: int
+
+
+class RecognizedQuestion(BaseModel):
+    question_no: JsonValue = None
+    type: JsonValue = None
+    stem: JsonValue = None
+    options: JsonValue = None
+    answer: JsonValue = None
+    analysis: JsonValue = None
+
+
+class ExtractionFailureDetail(ExtractionFailure):
+    id: int
+    source_excerpt: str | None
+    recognized: RecognizedQuestion
+    status: ExtractionFailureStatus
+    recovered_question_id: int | None
+
+
+class ExtractionFailurePage(Page[ExtractionFailureDetail]):
+    document: DocumentRecoverySummary
+
+
 class QuestionPreview(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -137,6 +164,24 @@ class QuestionResponse(QuestionPreview):
     source_filename: str
     created_at: UTCDateTime
     updated_at: UTCDateTime
+
+
+class QuestionRecoverySubmission(RootModel[object]):
+    """Defer field validation until after checking for an existing recovery."""
+
+
+class QuestionRecoveryInput(BaseModel):
+    # Keep unrecognized type strings for the same V1 error as a question edit.
+    type: str
+    stem: str
+    options: list[Option] = Field(default_factory=list)
+    answer: str
+    analysis: str
+
+
+class QuestionRecoveryResponse(BaseModel):
+    failure: ExtractionFailureDetail
+    question: QuestionResponse
 
 
 class QuestionPatch(BaseModel):

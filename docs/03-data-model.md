@@ -7,12 +7,14 @@
 
 ```text
 banks 1 ──< documents 1 ──< questions 1 ──< answer_records
-                                  └──────< issue_flags
+                │                 └──────< issue_flags
+                └──────────< extraction_failures >── 0..1 questions
 ```
 
 - 删除 `banks` 级联删除其下 `documents`、`questions`、`answer_records`、`issue_flags`
 - 删除 `documents` 级联删除其下 `questions` 及其记录/标记
 - 删除 `questions` 级联删除其 `answer_records`、`issue_flags`
+- 删除文档也级联删除失败记录；删除补录题同时删除对应已补录明细
 - 所有外键开启 `ON DELETE CASCADE`，SQLite 必须显式执行 `PRAGMA foreign_keys=ON`
 
 ## 2. banks（题库）
@@ -36,8 +38,8 @@ banks 1 ──< documents 1 ──< questions 1 ──< answer_records
 | file_hash | CHAR(64) | NOT NULL, **UNIQUE（全局）** | 文件内容 SHA-256 |
 | file_path | VARCHAR(512) | NOT NULL | 落盘路径，相对 `DATA_DIR`（如 `uploads/{document_id}_{原文件名}`） |
 | status | VARCHAR(16) | NOT NULL, 默认 `pending` | `pending` / `success` / `partial` / `failed` |
-| question_count | INTEGER | NOT NULL, 默认 0 | 成功入库题数 |
-| failed_count | INTEGER | NOT NULL, 默认 0 | 抽取失败题数 |
+| question_count | INTEGER | NOT NULL, 默认 0 | 初次导入成功入库题数 |
+| failed_count | INTEGER | NOT NULL, 默认 0 | 初次导入失败条数 |
 | extraction_report | JSON | 可空 | 失败明细：`[{"reason":"...","excerpt":"题干前50字"}]` |
 | error_message | TEXT | 可空 | 整体失败原因 |
 | created_at | DATETIME | NOT NULL | |
@@ -99,6 +101,22 @@ pending → failed
 
 索引：`INDEX(question_id)`、`INDEX(created_at)`
 
+### 6.1 extraction_failures（v0.2.0 文档失败明细）
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| id | INTEGER | PK, 自增 | 失败明细稳定标识 |
+| document_id | INTEGER | NOT NULL, FK→documents.id, CASCADE | 来源文档 |
+| reason | TEXT | NOT NULL | 失败原因 |
+| excerpt | TEXT | NOT NULL | 原导入报告使用的短摘要 |
+| source_excerpt | TEXT | 可空 | 可定位的原文；批次错误可保留分块，历史未知为 NULL |
+| recognized | JSON | 可空 | 可用的 `question_no`、`type`、`stem`、`options`、`answer`、`analysis` |
+| recovered_question_id | INTEGER | 可空, UNIQUE, FK→questions.id, CASCADE | 空为待处理，补录后指向入库题 |
+
+索引：`INDEX(document_id, id)`。
+
+旧报告中有可用 `reason` 和 `excerpt` 的明细按文档及报告顺序迁移。摘要保留，原文及识别字段未知则留空。无明细条数为初次失败数减去可用明细数，最小为零。补录不改变文档首次导入状态与计数。
+
 ## 7. 数据一致性与事务规则
 
 1. **文档导入事务**：插入 document → 插入所有校验通过的题目 → 更新 document 统计与状态，写库操作在一个事务内完成。
@@ -108,11 +126,13 @@ pending → failed
 3. **提交作答**：插入记录与返回判题结果在同一事务内。
 4. **删除题库/文档**：先在事务内统计将删除的文档数、题目数等（并记录对应 `file_path`），执行级联删除并提交事务；事务提交成功后，同步删除磁盘 `uploads/` 中对应的原始文件（文件不存在时忽略）。
 
+5. **单条补录**：同一写事务中读取失败明细，按现有题型规则校验，按文档已有最大 `order_index` 加一写题目，再关联其失败明细。重试返回已关联题目。先取得 SQLite 写锁以串行化同文档顺序分配及同一失败的补录。
+
 ## 8. 迁移规则
 
 - MVP 采用 `Base.metadata.create_all` 初始化；不引入 Alembic。
 - 一旦 v0.1.0 交付，**任何表结构变更必须引入 Alembic 迁移脚本**，禁止直接改模型后删库重建。
-- 迁移脚本命名：`versions/{序号}_{动作}_{对象}.py`，并在 `09-operations.md` 记录升级步骤。
+- 迁移脚本命名：`versions/{序号}_{动作}_{对象}.py`。v0.2.0 使用已批准的 Alembic 1.16.x，从 `quizforge.init_db` 执行。旧库须匹配 v0.1.0 基线，升级与回滚步骤见 README。
 
 ## 9. 备份要求
 

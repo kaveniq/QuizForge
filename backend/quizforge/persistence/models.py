@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+from pydantic import JsonValue
 from sqlalchemy import (
     CHAR,
     JSON,
@@ -118,6 +119,24 @@ class Question(Base):
     source_excerpt: Mapped[str] = mapped_column(Text, default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ExtractionFailureRecord(Base):
+    __tablename__ = "extraction_failures"
+    __table_args__ = (
+        Index("ix_extraction_failures_document_id_id", "document_id", "id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    reason: Mapped[str] = mapped_column(Text)
+    excerpt: Mapped[str] = mapped_column(Text)
+    source_excerpt: Mapped[str | None] = mapped_column(Text)
+    recognized: Mapped[dict[str, JsonValue] | None] = mapped_column(JSON(none_as_null=True))
+    recovered_question_id: Mapped[int | None] = mapped_column(
+        ForeignKey("questions.id", ondelete="CASCADE"), unique=True,
+    )
 
 
 class AnswerRecord(Base):

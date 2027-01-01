@@ -24,7 +24,28 @@
 
 ## 当前版本
 
-v0.1.0（MVP）：题库管理、docx 导入、LLM 抽题、刷题判题、人工订正、错题与异常标记。
+v0.2.0 支持查看文档失败明细和单条订正补录。展开题库后点击文档名称，即可查看导入时间、计数及各条明细。
+
+## 从 v0.1.0 升级到 v0.2.0
+
+1. 停止 QuizForge 后端。确认 `backend/.env` 中的 `DATA_DIR` 和 `DATABASE_URL` 指向旧数据，默认路径是在 `backend` 目录下的 `data/quizforge.db`。
+2. 在升级前备份数据库、上传目录及本地配置。使用 Python 自带的 SQLite 备份功能（示例使用默认路径和一个尚未使用的备份文件名），并将 `data/uploads/` 与 `.env` 复制到安全位置。数据库使用自定义路径时替换命令中的源路径。
+
+   ```sh
+   cd backend
+   python -c "import sqlite3; src = sqlite3.connect('file:data/quizforge.db?mode=ro', uri=True); dst = sqlite3.connect('quizforge-v010-before-upgrade.db'); src.backup(dst); dst.close(); src.close()"
+   ```
+
+3. 切换到 v0.2.0 后，在原后端虚拟环境中安装更新的依赖，从 `backend` 执行初始化命令。命令会用 Alembic 升级现有库，或在空路径初始化新库。
+
+   ```sh
+   python -m pip install -r requirements.txt
+   python -m quizforge.init_db
+   ```
+
+4. 重启应用。展开题库，核对已有文档、题数及作答记录。旧失败摘要可在明细页查看，未保存明细的历史失败保留原计数。
+
+若初始化提示数据库结构与 v0.1.0 基线不符，请核对配置路径及备份版本。回滚需要停服，在保留升级后数据副本的前提下，切回 v0.1.0 并恢复升级前的数据库、上传目录及配置。备份恢复会丢弃升级后新增的补录与作答。
 
 ## 阅读顺序（供实现者）
 
@@ -32,7 +53,3 @@ v0.1.0（MVP）：题库管理、docx 导入、LLM 抽题、刷题判题、人�
 2. `docs/00-charter.md` → `docs/01-requirements.md`
 3. 按任务选读 `02`–`05`
 4. 实现前读 `06`、`07`；提交前读 `08`；运行部署读 `09`
-
-## 状态
-
-文档已定稿，代码待实现。需求进度见 `docs/11-traceability.md`。

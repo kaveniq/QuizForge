@@ -2,11 +2,17 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, Query, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 
 from quizforge.api.deps import DbDependency, SettingsDependency
-from quizforge.domain.schemas import DocumentDeleteResponse, DocumentImportResponse
+from quizforge.domain.schemas import (
+    DocumentDeleteResponse,
+    DocumentImportResponse,
+    ExtractionFailurePage,
+    QuestionRecoveryResponse,
+    QuestionRecoverySubmission,
+)
 from quizforge.services.extraction_service import DocumentListResponse, ExtractionService
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
@@ -37,6 +43,29 @@ def list_documents(
     limit: int = Query(20, ge=1, le=100),
 ) -> DocumentListResponse:
     return service.list_documents(bank_id, skip=skip, limit=limit)
+
+
+@router.get("/documents/{document_id}/extraction-failures", response_model=ExtractionFailurePage)
+def list_extraction_failures(
+    document_id: int,
+    service: ExtractionServiceDependency,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+) -> ExtractionFailurePage:
+    return service.list_extraction_failures(document_id, skip=skip, limit=limit)
+
+
+@router.post(
+    "/documents/{document_id}/extraction-failures/{failure_id}/recover",
+    response_model=QuestionRecoveryResponse,
+)
+def recover_failure(
+    document_id: int,
+    failure_id: int,
+    service: ExtractionServiceDependency,
+    payload: Annotated[QuestionRecoverySubmission | None, Body()] = None,
+) -> QuestionRecoveryResponse:
+    return service.recover_failure(document_id, failure_id, payload)
 
 
 @router.delete("/documents/{document_id}", response_model=DocumentDeleteResponse)

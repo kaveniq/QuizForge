@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ApiError,
   listBanks,
@@ -14,6 +14,7 @@ import {
 } from '@/api/client'
 
 const router = useRouter()
+const route = useRoute()
 
 const loading = ref(true)
 const listError = ref('')
@@ -29,6 +30,7 @@ const expandedBankId = ref(null)
 const documentsByBank = ref({})
 const documentsLoading = ref({})
 const documentsError = ref({})
+const documentPages = ref({})
 
 const renameTarget = ref(null)
 const renameName = ref('')
@@ -47,6 +49,7 @@ const uploadResult = ref(null)
 
 const BANK_NAME_MAX = 50
 const DOC_MAX_BYTES = 10 * 1024 * 1024
+const DOCUMENT_PAGE_SIZE = 20
 
 function clearBanners() {
   actionError.value = ''
@@ -130,32 +133,18 @@ async function toggleDocuments(bankId) {
     return
   }
   expandedBankId.value = bankId
-  if (documentsByBank.value[bankId]) return
-  documentsLoading.value = { ...documentsLoading.value, [bankId]: true }
-  documentsError.value = { ...documentsError.value, [bankId]: '' }
-  try {
-    const data = /** @type {{ items: unknown[] }} */ (
-      await listDocuments(bankId, { limit: 100 })
-    )
-    documentsByBank.value = { ...documentsByBank.value, [bankId]: data.items || [] }
-  } catch (e) {
-    documentsError.value = {
-      ...documentsError.value,
-      [bankId]: formatApiErrorMessage(e),
-    }
-  } finally {
-    documentsLoading.value = { ...documentsLoading.value, [bankId]: false }
-  }
+  await refreshDocuments(bankId, documentPages.value[bankId]?.skip ?? 0)
 }
 
-async function refreshDocuments(bankId) {
+async function refreshDocuments(bankId, skip = 0) {
   documentsLoading.value = { ...documentsLoading.value, [bankId]: true }
   documentsError.value = { ...documentsError.value, [bankId]: '' }
   try {
-    const data = /** @type {{ items: unknown[] }} */ (
-      await listDocuments(bankId, { limit: 100 })
+    const data = /** @type {{ items: unknown[], total: number }} */ (
+      await listDocuments(bankId, { skip, limit: DOCUMENT_PAGE_SIZE })
     )
     documentsByBank.value = { ...documentsByBank.value, [bankId]: data.items || [] }
+    documentPages.value = { ...documentPages.value, [bankId]: { skip, total: data.total } }
   } catch (e) {
     documentsError.value = {
       ...documentsError.value,
@@ -348,8 +337,12 @@ const deleteConfirmText = computed(() => {
   return `将永久删除题库「${b.name}」及其下 ${b.document_count} 个文档、${b.question_count} 道题目（含作答记录与异常标记）。此操作不可恢复，是否继续？`
 })
 
-onMounted(() => {
-  loadBanks()
+onMounted(async () => {
+  await loadBanks()
+  const bankId = Number(route.query.bank_id)
+  if (banks.value.some((bank) => bank.id === bankId) && expandedBankId.value == null) {
+    await toggleDocuments(bankId)
+  }
 })
 </script>
 
@@ -498,40 +491,67 @@ onMounted(() => {
             >
               该题库尚无导入文档。
             </div>
-            <table v-else class="docs-table">
-              <thead>
-                <tr>
-                  <th>文件名</th>
-                  <th>状态</th>
-                  <th>题数</th>
-                  <th>失败数</th>
-                  <th>导入时间</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="doc in documentsByBank[bank.id]" :key="doc.id">
-                  <td>{{ doc.filename }}</td>
-                  <td>
-                    <span class="tag" :class="'tag--' + doc.status">
-                      {{ statusLabel(doc.status) }}
-                    </span>
-                  </td>
-                  <td>{{ doc.question_count }}</td>
-                  <td>{{ doc.failed_count }}</td>
-                  <td>{{ formatDate(doc.created_at) }}</td>
-                  <td>
-                    <button
-                      type="button"
-                      class="btn btn--ghost btn--sm"
-                      @click="onDeleteDocument(doc)"
-                    >
-                      删除
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+            <template v-else>
+              <div class="docs-scroll">
+                <table class="docs-table">
+                  <thead>
+                    <tr>
+                      <th>文件名</th>
+                    <th>导入状态</th>
+                      <th>导入成功</th>
+                      <th>导入失败</th>
+                      <th>待处理</th>
+                      <th>已补录</th>
+                      <th>无明细</th>
+                      <th>导入时间</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="doc in documentsByBank[bank.id]" :key="doc.id">
+                      <td>
+                        <RouterLink class="doc-link" :to="{ name: 'document', params: { documentId: doc.id } }">
+                          {{ doc.filename }}
+                        </RouterLink>
+                      </td>
+                      <td>
+                        <span class="tag" :class="'tag--' + doc.status">
+                          {{ statusLabel(doc.status) }}
+                        </span>
+                      </td>
+                      <td>{{ doc.question_count }}</td>
+                      <td>{{ doc.failed_count }}</td>
+                      <td>{{ doc.pending_count }}</td>
+                      <td>{{ doc.recovered_count }}</td>
+                      <td>{{ doc.unavailable_count }}</td>
+                      <td>{{ formatDate(doc.created_at) }}</td>
+                      <td>
+                        <button
+                          type="button"
+                          class="btn btn--ghost btn--sm"
+                          @click="onDeleteDocument(doc)"
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <nav v-if="documentPages[bank.id].total > DOCUMENT_PAGE_SIZE" class="docs-pages" aria-label="文档分页">
+                <button
+                  type="button" class="btn btn--ghost btn--sm"
+                  :disabled="documentPages[bank.id].skip === 0"
+                  @click="refreshDocuments(bank.id, documentPages[bank.id].skip - DOCUMENT_PAGE_SIZE)"
+                >上一页</button>
+                <span>第 {{ 1 + documentPages[bank.id].skip / DOCUMENT_PAGE_SIZE }} 页</span>
+                <button
+                  type="button" class="btn btn--ghost btn--sm"
+                  :disabled="documentPages[bank.id].skip + DOCUMENT_PAGE_SIZE >= documentPages[bank.id].total"
+                  @click="refreshDocuments(bank.id, documentPages[bank.id].skip + DOCUMENT_PAGE_SIZE)"
+                >下一页</button>
+              </nav>
+            </template>
           </div>
         </li>
       </ul>
@@ -787,6 +807,10 @@ onMounted(() => {
 .docs-empty {
   margin: 0;
 }
+
+.docs-scroll { overflow-x: auto; }
+.doc-link { color: var(--qf-accent); }
+.docs-pages { display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin-top: 0.6rem; }
 
 .docs-table {
   width: 100%;

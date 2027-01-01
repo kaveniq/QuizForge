@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import QuestionCard from '@/components/QuestionCard.vue'
+import QuestionEditor from '@/components/QuestionEditor.vue'
 import {
   ApiError,
   listBanks,
@@ -42,13 +43,6 @@ const submitError = ref('')
 const answerStateById = ref({})
 
 const editOpen = ref(false)
-const editForm = ref({
-  type: 'single',
-  stem: '',
-  options: /** @type {Array<{ key: string, text: string }>} */ ([]),
-  answer: '',
-  analysis: '',
-})
 const editSaving = ref(false)
 const editError = ref('')
 
@@ -57,19 +51,6 @@ const issueNote = ref('')
 const issueSaving = ref(false)
 const issueError = ref('')
 const issueSuccess = ref('')
-
-const QUESTION_TYPES = [
-  { value: 'single', label: '单选题' },
-  { value: 'multiple', label: '多选题' },
-  { value: 'judge', label: '判断题' },
-]
-
-/** @type {Record<string, { usesOptions: boolean }>} */
-const TYPE_EDIT_CONFIG = {
-  single: { usesOptions: true },
-  multiple: { usesOptions: true },
-  judge: { usesOptions: false },
-}
 
 const ISSUE_NOTE_MAX = 200
 
@@ -97,25 +78,6 @@ function questionNotFoundMessage(err) {
     return '题目不存在或已被删除。'
   }
   return formatApiErrorMessage(err)
-}
-
-/**
- * @param {typeof editForm.value} form
- */
-function buildEditPayload(form) {
-  const cfg = TYPE_EDIT_CONFIG[form.type] ?? TYPE_EDIT_CONFIG.single
-  return {
-    type: form.type,
-    stem: form.stem,
-    options: cfg.usesOptions
-      ? form.options.map((o) => ({
-          key: String(o.key).trim().toUpperCase(),
-          text: String(o.text).trim(),
-        }))
-      : [],
-    answer: form.answer,
-    analysis: form.analysis,
-  }
 }
 
 async function loadBanks() {
@@ -373,14 +335,6 @@ async function onSubmitAnswer(answer) {
 
 function openEdit() {
   if (!currentQuestion.value) return
-  const q = currentQuestion.value
-  editForm.value = {
-    type: q.type,
-    stem: q.stem,
-    options: Array.isArray(q.options) ? q.options.map((o) => ({ ...o })) : [],
-    answer: q.answer ?? '',
-    analysis: q.analysis ?? '',
-  }
   editError.value = ''
   editOpen.value = true
 }
@@ -389,24 +343,13 @@ function closeEdit() {
   editOpen.value = false
 }
 
-function addOption() {
-  const keys = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-  const next = keys[editForm.value.options.length] || '?'
-  editForm.value.options.push({ key: next, text: '' })
-}
-
-function removeOption(idx) {
-  editForm.value.options.splice(idx, 1)
-}
-
-async function saveEdit() {
+async function saveEdit(payload) {
   if (!currentQuestion.value) return
   editSaving.value = true
   editError.value = ''
   const prevType = currentQuestion.value.type
   const prevAnswer = currentQuestion.value.answer ?? ''
   try {
-    const payload = buildEditPayload(editForm.value)
     const updated = /** @type {typeof currentQuestion.value} */ (
       await updateQuestion(currentQuestion.value.id, payload)
     )
@@ -490,11 +433,6 @@ function dotClass(q) {
 
 const canPrev = computed(() => currentIndex.value > 0)
 const canNext = computed(() => currentIndex.value < questionStubs.value.length - 1)
-
-const editUsesOptions = computed(() => {
-  const cfg = TYPE_EDIT_CONFIG[editForm.value.type]
-  return cfg?.usesOptions ?? true
-})
 
 watch(
   () => route.fullPath,
@@ -610,48 +548,13 @@ onMounted(async () => {
       <div class="modal modal--wide" role="dialog" aria-labelledby="edit-title">
         <h2 id="edit-title">人工订正</h2>
         <p class="hint">仅可修改题型、题干、选项、答案与解析。</p>
-        <div v-if="editError" class="state state--error modal-error" role="alert">
-          {{ editError }}
-        </div>
-        <label class="field block">
-          <span class="field-label">题型</span>
-          <select v-model="editForm.type" class="input input--block">
-            <option v-for="t in QUESTION_TYPES" :key="t.value" :value="t.value">
-              {{ t.label }}
-            </option>
-          </select>
-        </label>
-        <label class="field block">
-          <span class="field-label">题干</span>
-          <textarea v-model="editForm.stem" class="textarea" rows="4" />
-        </label>
-        <div v-if="editUsesOptions" class="options-edit">
-          <div class="options-head">
-            <span class="field-label">选项</span>
-            <button type="button" class="btn btn--ghost btn--sm" @click="addOption">添加</button>
-          </div>
-          <div v-for="(opt, idx) in editForm.options" :key="idx" class="option-row">
-            <input v-model="opt.key" class="input input--key" />
-            <input v-model="opt.text" class="input input--grow" />
-            <button type="button" class="btn btn--ghost btn--sm" @click="removeOption(idx)">
-              删
-            </button>
-          </div>
-        </div>
-        <label class="field block">
-          <span class="field-label">答案</span>
-          <input v-model="editForm.answer" class="input input--block" />
-        </label>
-        <label class="field block">
-          <span class="field-label">解析</span>
-          <textarea v-model="editForm.analysis" class="textarea" rows="3" />
-        </label>
-        <div class="modal-actions">
-          <button type="button" class="btn btn--ghost" @click="closeEdit">取消</button>
-          <button type="button" class="btn btn--primary" :disabled="editSaving" @click="saveEdit">
-            {{ editSaving ? '保存中…' : '保存' }}
-          </button>
-        </div>
+        <QuestionEditor
+          :initial="currentQuestion"
+          :saving="editSaving"
+          :error="editError"
+          @submit="saveEdit"
+          @cancel="closeEdit"
+        />
       </div>
     </div>
 
@@ -731,11 +634,6 @@ onMounted(async () => {
   gap: 0.25rem;
 }
 
-.field.block {
-  width: 100%;
-  margin-bottom: 0.65rem;
-}
-
 .field-label {
   font-size: 0.8rem;
   color: var(--qf-muted);
@@ -747,21 +645,6 @@ onMounted(async () => {
   border-radius: 6px;
   font-size: 0.95rem;
   min-width: 14rem;
-}
-
-.input--block {
-  width: 100%;
-  min-width: 0;
-}
-
-.input--key {
-  width: 3rem;
-  min-width: 3rem;
-}
-
-.input--grow {
-  flex: 1;
-  min-width: 8rem;
 }
 
 .textarea {
@@ -914,16 +797,4 @@ onMounted(async () => {
   margin-bottom: 0.65rem;
 }
 
-.options-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.35rem;
-}
-
-.option-row {
-  display: flex;
-  gap: 0.35rem;
-  margin-bottom: 0.35rem;
-}
 </style>

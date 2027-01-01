@@ -164,6 +164,17 @@ export function listDocuments(bankId, params) {
   return request(`${API_V1}/banks/${bankId}/documents${toQuery(params)}`)
 }
 
+export function listExtractionFailures(documentId, params) {
+  return request(`${API_V1}/documents/${documentId}/extraction-failures${toQuery(params)}`)
+}
+
+export function recoverExtractionFailure(documentId, failureId, question) {
+  return request(`${API_V1}/documents/${documentId}/extraction-failures/${failureId}/recover`, {
+    method: 'POST',
+    body: JSON.stringify(question),
+  })
+}
+
 /** @param {number} documentId */
 export function deleteDocument(documentId) {
   return request(`${API_V1}/documents/${documentId}`, { method: 'DELETE' })
