@@ -4,10 +4,10 @@
 - 📄 将教师下发的 `.docx` 题库抽取为结构化题库，支持作答判题、查看解析、标记异常与人工订正。
 - 🛠️ 按生产级工程标准交付，以 `AGENTS.md` 与 `docs/00`–`11` 文档体系作为唯一事实源。
 
-[![Version](https://img.shields.io/badge/Version-v0.6.0-1a7f37?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.6.1-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.6.0-0969da?style=flat-square)](./CHANGELOG.md#v060)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.6.1-0969da?style=flat-square)](./CHANGELOG.md#v061)
 
 ---
 
@@ -19,6 +19,11 @@
 | [**🧩 失败明细与补录**](./docs/05-api-contract.md) | 点击文档名查看失败原因，对照原文重新识别或人工补录。新增题目追加到文档末尾。 | `Alembic` `SQLite` |
 | [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文顺序作答，查看判题结果、参考答案与解析。可回看错题、标记异常并手动订正题目。 | `FastAPI` `Vue 3` |
 | [**📊 轻量测评中台雏形**](./docs/11-eval-harness.md) | 零业务侵入纯标准库测评底座，支持目录自动发现、5 类确定性打分器、基线 Diff 与自包含单文件 HTML 看板。 | `eval_harness` `Python Stdlib` |
+
+#### v0.6.1 版本更新（Release Notes）
+
+- **根目录一键/拖拽式 Windows 测评启动器（`eval.bat`）**。支持直接把测评集目录或文件拖到 `eval.bat` 图标上运行 0 元离线测评并自动弹出 HTML 看板；支持快捷参数（`eval.bat "<path>" [e2e|init|compare]` 与 `eval.bat compare`）；也支持直接双击打开零参数交互式极简菜单（回车默认执行离线测评，自动读取 `EVAL_DEFAULT_DATASET_DIR` 或根目录 `eval_dataset/`，兼容中文路径与空格路径，UTF-8 无乱码）。
+- **CLI 与配置便捷增强**。`eval_harness.cli` 的 `run` 与 `compare` 子命令新增 `--open` 参数（纯标准库 `webbrowser.open` 自动打开生成的 HTML 看板），新增 `compare --latest [--output-dir <dir>] [--open]` 自动扫描最近两份测评报告 JSON 生成回归 Diff 看板；`Settings` 与 `backend/.env.example` 新增 `EVAL_DEFAULT_DATASET_DIR=`；`backend/pyproject.toml` 注册 `[project.scripts]` 入口 `quizforge-eval = "eval_harness.cli:main"`。本版本无数据库结构变更。
 
 #### v0.6.0 版本更新（Release Notes）
 
@@ -129,6 +134,7 @@ Set-Location ..
 | `APP_HOST` | `127.0.0.1` | 一键启动时后端的监听地址。 |
 | `APP_PORT` | `8000` | 一键启动时后端的监听端口。 |
 | `STARTUP_TIMEOUT_SECONDS` | `30` | 启动器等待后端健康检查通过的最长秒数。 |
+| `EVAL_DEFAULT_DATASET_DIR` | 空 | 测评启动器与 CLI 默认测评集路径（配置后双击 `eval.bat` 回车即可开跑）。 |
 | `EVAL_DEFAULT_OUTPUT_DIR` | `eval_reports` | 测评中台默认 JSON/HTML 报告输出目录。 |
 | `EVAL_DEFAULT_CONCURRENCY` | `1` | 测评中台默认样本并发度。 |
 | `EVAL_DEFAULT_MODE` | `offline` | 测评中台默认运行模式（`offline` 或 `e2e`）。 |
@@ -159,7 +165,32 @@ npm install
 npm run dev
 ```
 
-手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.6.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.6.1","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+
+#### 4. 快速运行测评中台
+
+**方式一：双击或拖拽 `eval.bat`（最简单）**
+
+- **拖拽运行**：直接将本地测评集文件夹或单个 `.docx`/`.txt`/`.md` 文件拖到根目录 `eval.bat` 图标上，自动执行 0 元 `offline` 测评并弹出 HTML 看板。
+- **双击菜单**：直接双击 `eval.bat`（可在 `backend/.env` 配置 `EVAL_DEFAULT_DATASET_DIR` 实现回车直接开跑），按需选择 `[1]` 0 元离线测评、`[2]` 隔离临时库 `e2e` 测评、`[3]` 生成 `manifest.json` 模板或 `[4]` 自动对比最近两次报告。
+- **命令行快捷参数**：
+
+```bat
+eval.bat "D:\我的测评集"            # 0 元 offline 测评 + 自动打开 HTML 看板
+eval.bat "D:\我的测评集" e2e        # 隔离临时库 e2e 测评 + 自动打开 HTML 看板
+eval.bat "D:\我的测评集" init       # 一键生成 manifest.json 模板
+eval.bat compare                    # 自动对比最近两次测评报告并打开 Diff HTML 看板
+```
+
+**方式二：高级 CLI 命令**
+
+```bash
+cd backend
+python -m eval_harness run --dataset ../eval_dataset --mode offline --open
+python -m eval_harness compare --latest --output-dir eval_reports --open
+```
+
+完整说明、轻标注 `manifest.json` 示例与多 Agent 扩展方式见 [11-eval-harness.md](./docs/11-eval-harness.md)。
 
 ---
 
@@ -224,4 +255,4 @@ v0.2.0 新增查看文档失败明细与单条订正补录：展开题库后点�
 
 ---
 
-<sub>✨ QuizForge v0.6.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
+<sub>✨ QuizForge v0.6.1 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>

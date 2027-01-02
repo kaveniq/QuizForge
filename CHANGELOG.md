@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [v0.6.1]
+
+### 新增
+
+- 新增仓库根目录一键/拖拽式 Windows 测评启动器 `eval.bat`（UTF-8 无乱码，全面兼容中文与空格路径，自动定位 `backend\.venv\Scripts\python.exe` 并支持回退系统 `python`）：
+  - 支持直接拖拽测评集文件夹或单个文件到 `eval.bat` 图标运行 0 元 `offline` 测评并自动打开 HTML 看板；
+  - 支持快捷命令行参数：`eval.bat "<dataset_path>"`、`eval.bat "<dataset_path>" e2e`、`eval.bat "<dataset_path>" init`、`eval.bat "<dataset_path>" compare` 与 `eval.bat compare`；
+  - 支持双击零参数进入交互式极简菜单（回车默认选 `[1]` 离线测评，自动读取 `.env` 中的 `EVAL_DEFAULT_DATASET_DIR` 或检测根目录 `eval_dataset/`，未配置时提示拖入文件夹并自动去除首尾引号）。
+- `backend/eval_harness/cli.py` 增强（继续保持纯标准库、零业务/框架静态导入）：
+  - `run` 与 `compare` 子命令新增可选 `--open` 参数，使用标准库 `webbrowser.open(html_path.resolve().as_uri())` 自动打开 HTML 看板；
+  - `compare` 子命令新增 `--latest [--output-dir <dir>] [--open]`，自动扫描输出目录最近两份有效测评报告 JSON 生成回归 Diff 看板（不足两份时返回非零退出码并输出友好中文提示）。
+- `backend/quizforge/config.py`、`backend/.env.example` 与 `docs/09-operations.md` 新增 `EVAL_DEFAULT_DATASET_DIR=`（默认空字符串），支持在 `.env` 中固定常用测评集路径。
+- `backend/pyproject.toml` 新增 `[project]` 元数据与 `[project.scripts]` 入口 `quizforge-eval = "eval_harness.cli:main"`（保持 `python -m eval_harness` 完全兼容）。
+- 同步更新 `README.md` 与 `docs/11-eval-harness.md`，将「方式一：双击或拖拽 `eval.bat`（最简单）」置为快速开始首选方式，保留高级 CLI 命令在后；前后端版本号统一升级为 `0.6.1`。
+
+### 升级
+
+- 本版本无数据库结构变更，已有 v0.5.0 / v0.6.0 数据库可直接启动使用。
+
 ## [v0.6.0]
 
 ### 新增
