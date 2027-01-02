@@ -48,6 +48,28 @@ class Settings(BaseSettings):
     eval_default_concurrency: int = Field(default=1, ge=1)
     eval_default_mode: Literal["offline", "e2e"] = "offline"
     eval_default_target_module: str = "quizforge.eval_adapter"
+    default_user_id: str = Field(default="default", min_length=1, max_length=64)
+    memory_initial_mastery_score: float = Field(default=0.5, ge=0.0, le=1.0)
+    memory_correct_alpha: float = Field(default=0.25, gt=0.0, le=1.0)
+    memory_wrong_alpha: float = Field(default=0.35, gt=0.0, le=1.0)
+    memory_streak_bonus: float = Field(default=0.05, ge=0.0, le=0.5)
+    memory_level_developing_threshold: float = Field(default=0.4, ge=0.0, le=1.0)
+    memory_level_proficient_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    memory_level_mastered_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+    memory_review_intervals_hours: str = "4,24,72,168"
+    mcp_enabled: bool = True
+    mcp_endpoint_path: str = "/mcp"
+    mcp_protocol_version: str = "2025-03-26"
+    mcp_server_name: str = "quizforge-mcp"
+    tutor_model: str = ""
+    tutor_temperature: float = Field(default=0.3, ge=0.0, le=1.5)
+    tutor_max_steps: int = Field(default=6, ge=1, le=20)
+    tutor_tool_timeout_seconds: float = Field(default=30.0, gt=0)
+    tutor_default_variant_count: int = Field(default=3, ge=1, le=10)
+    tutor_max_variant_count: int = Field(default=5, ge=1, le=20)
+    tutor_variant_max_retries: int = Field(default=1, ge=0, le=5)
+    tutor_history_window: int = Field(default=20, ge=2, le=100)
+    tutor_system_prompt: str = ""
 
     @property
     def frontend_dist_path(self) -> Path:
@@ -58,13 +80,41 @@ class Settings(BaseSettings):
     def normalize_log_level(cls, value: str) -> str:
         return value.upper()
 
+    @field_validator("mcp_endpoint_path", mode="before")
+    @classmethod
+    def normalize_mcp_endpoint_path(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized.startswith("/"):
+            raise ValueError("MCP_ENDPOINT_PATH 必须以 / 开头")
+        stripped = normalized.rstrip("/")
+        return stripped or "/mcp"
+
     @model_validator(mode="after")
     def validate_settings(self) -> Self:
         if self.extract_chunk_overlap >= self.extract_chunk_chars:
             raise ValueError("EXTRACT_CHUNK_OVERLAP 必须小于 EXTRACT_CHUNK_CHARS")
+        if not (
+            self.memory_level_developing_threshold
+            < self.memory_level_proficient_threshold
+            < self.memory_level_mastered_threshold
+        ):
+            raise ValueError("掌握度等级阈值必须严格递增（developing < proficient < mastered）")
+        intervals = self.parsed_review_intervals_hours
+        if len(intervals) != 4 or any(hours <= 0 for hours in intervals):
+            raise ValueError("MEMORY_REVIEW_INTERVALS_HOURS 必须为 4 个正整数（以逗号分隔）")
+        if self.tutor_default_variant_count > self.tutor_max_variant_count:
+            raise ValueError("TUTOR_DEFAULT_VARIANT_COUNT 不能大于 TUTOR_MAX_VARIANT_COUNT")
         if self.data_dir != DEFAULT_DATA_DIR and "database_url" not in self.model_fields_set:
             self.database_url = f"sqlite:///{(self.data_dir / DATABASE_FILENAME).as_posix()}"
         return self
+
+    @property
+    def parsed_review_intervals_hours(self) -> tuple[int, ...]:
+        parts = [part.strip() for part in self.memory_review_intervals_hours.split(",") if part.strip()]
+        try:
+            return tuple(int(part) for part in parts)
+        except ValueError as error:
+            raise ValueError("MEMORY_REVIEW_INTERVALS_HOURS 必须为整数列表") from error
 
     @property
     def allowed_origins(self) -> list[str]:

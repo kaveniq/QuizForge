@@ -18,7 +18,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import Scope
 
 from quizforge import __version__
-from quizforge.api import answers, assets, banks, documents, issues, questions, records
+from quizforge.api import answers, assets, banks, documents, issues, mcp, questions, records, tutor
 from quizforge.config import Settings, load_settings
 from quizforge.domain.schemas import ErrorInfo, ErrorResponse, HealthResponse
 from quizforge.errors import ErrorCode, QuizForgeError
@@ -37,9 +37,13 @@ package_logger = logging.getLogger("quizforge")
 
 
 class SPAFiles(StaticFiles):
+    def __init__(self, *, reserved_prefixes: frozenset[str] = frozenset({"api", "health"}), **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self._reserved_prefixes = reserved_prefixes
+
     async def get_response(self, path: str, scope: Scope) -> Response:
         parts = PurePosixPath(path.replace("\\", "/")).parts
-        if parts and parts[0] in {"api", "health"}:
+        if parts and parts[0] in self._reserved_prefixes:
             raise HTTPException(status_code=404)
         try:
             return await super().get_response(path, scope)
@@ -174,6 +178,7 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
     @application.middleware("http")
     async def auth_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
         """Pass requests through in the MVP and provide a hook for future user and admin auth."""
+        request.state.user_id = active_settings.default_user_id
         return await call_next(request)
 
     @application.middleware("http")
@@ -190,7 +195,8 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
         CORSMiddleware,
         allow_origins=active_settings.allowed_origins,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", mcp.MCP_SESSION_HEADER],
+        expose_headers=[mcp.MCP_SESSION_HEADER],
     )
 
     @application.get("/health", response_model=HealthResponse)
@@ -205,11 +211,18 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
     application.include_router(answers.router)
     application.include_router(records.router)
     application.include_router(issues.router)
+    application.include_router(tutor.router)
+    if active_settings.mcp_enabled:
+        application.include_router(mcp.create_mcp_router(active_settings.mcp_endpoint_path))
 
     frontend_dist = active_settings.frontend_dist_path
     if (frontend_dist / "index.html").is_file():
+        mcp_root = active_settings.mcp_endpoint_path.strip("/").split("/", 1)[0]
+        reserved = frozenset({"api", "health"} | ({mcp_root} if mcp_root else set()))
         # Serve the SPA after the router has checked every registered route.
-        application.router.default = SPAFiles(directory=frontend_dist, html=True)
+        application.router.default = SPAFiles(
+            directory=frontend_dist, html=True, reserved_prefixes=reserved
+        )
 
     return application
 

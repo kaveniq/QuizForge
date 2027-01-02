@@ -27,6 +27,7 @@ REPO_ROOT = BACKEND_DIR.parent
 EVAL_BAT = REPO_ROOT / "eval.bat"
 CLI_SOURCE = BACKEND_DIR / "eval_harness" / "cli.py"
 EXPECTED_VERSION = "0.6.1"
+BACKEND_VERSION = "0.7.0"
 
 
 # --- helpers ---
@@ -110,9 +111,9 @@ def _write_two_reports(dataset: Path, out_dir: Path) -> tuple[Path, Path]:
 
 
 def test_version_numbers_consistent_across_repo() -> None:
-    assert quizforge.__version__ == EXPECTED_VERSION
+    assert quizforge.__version__ == BACKEND_VERSION
     pyproject = tomllib.loads((BACKEND_DIR / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == EXPECTED_VERSION
+    assert pyproject["project"]["version"] == BACKEND_VERSION
     package = json.loads((REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     assert package["version"] == EXPECTED_VERSION
     lock = json.loads((REPO_ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
@@ -140,7 +141,7 @@ def test_quizforge_eval_console_script_registered() -> None:
 
 def test_eval_default_dataset_dir_setting_and_env_example_aligned() -> None:
     assert "eval_default_dataset_dir" in Settings.model_fields
-    assert len(Settings.model_fields) == 32
+    assert len(Settings.model_fields) == 54
     assert Settings(_env_file=None).eval_default_dataset_dir == ""  # type: ignore[call-arg]
     example = (BACKEND_DIR / ".env.example").read_text(encoding="utf-8")
     lines = [line.strip() for line in example.splitlines()]

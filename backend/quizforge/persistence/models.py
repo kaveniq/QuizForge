@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -20,7 +21,15 @@ from sqlalchemy import (
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Mapped, mapped_column
 
-from quizforge.domain.enums import DocumentStatus, JudgeMode, JudgeStatus, QuestionType, ReviewStatus
+from quizforge.domain.enums import (
+    DocumentStatus,
+    JudgeMode,
+    JudgeStatus,
+    MasteryLevel,
+    QuestionType,
+    ReviewStatus,
+    TutorMessageRole,
+)
 from quizforge.persistence.database import Base, verify_database
 
 
@@ -207,6 +216,101 @@ class IssueFlag(Base):
     question_id: Mapped[int] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"))
     note: Mapped[str] = mapped_column(String(200), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class StudyMemory(Base):
+    __tablename__ = "study_memories"
+    __table_args__ = (
+        UniqueConstraint("user_id", "bank_id", "knowledge_point", name="uq_study_memories_user_bank_kp"),
+        Index("ix_study_memories_user_bank_score", "user_id", "bank_id", "mastery_score"),
+        Index("ix_study_memories_user_next_review", "user_id", "next_review_at"),
+        CheckConstraint(
+            "mastery_score >= 0.0 AND mastery_score <= 1.0",
+            name="ck_study_memories_mastery_score_range",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), default="default", server_default="default")
+    bank_id: Mapped[int] = mapped_column(ForeignKey("banks.id", ondelete="CASCADE"))
+    knowledge_point: Mapped[str] = mapped_column(String(120))
+    mastery_score: Mapped[float] = mapped_column(Float, default=0.5, server_default=text("0.5"))
+    mastery_level: Mapped[MasteryLevel] = mapped_column(
+        Enum(
+            MasteryLevel,
+            values_callable=lambda members: [member.value for member in members],
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=16,
+        ),
+        default=MasteryLevel.DEVELOPING,
+        server_default=MasteryLevel.DEVELOPING.value,
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    wrong_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    consecutive_correct: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    weakness_summary: Mapped[str] = mapped_column(Text, default="", server_default="")
+    next_review_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_practiced_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utc_now, server_default=func.current_timestamp()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utc_now, server_default=func.current_timestamp(), onupdate=utc_now
+    )
+
+
+class TutorSession(Base):
+    __tablename__ = "tutor_sessions"
+    __table_args__ = (
+        Index("ix_tutor_sessions_user_updated", "user_id", "updated_at"),
+        Index("ix_tutor_sessions_bank_id", "bank_id"),
+    )
+
+    session_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), default="default", server_default="default")
+    bank_id: Mapped[int | None] = mapped_column(ForeignKey("banks.id", ondelete="SET NULL"))
+    title: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utc_now, server_default=func.current_timestamp()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utc_now, server_default=func.current_timestamp(), onupdate=utc_now
+    )
+
+
+class TutorMessage(Base):
+    __tablename__ = "tutor_messages"
+    __table_args__ = (
+        Index("ix_tutor_messages_session_id_id", "session_id", "id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey("tutor_sessions.session_id", ondelete="CASCADE"))
+    role: Mapped[TutorMessageRole] = mapped_column(
+        Enum(
+            TutorMessageRole,
+            values_callable=lambda members: [member.value for member in members],
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=16,
+        )
+    )
+    content: Mapped[str] = mapped_column(Text, default="", server_default="")
+    tool_calls_json: Mapped[list[dict[str, JsonValue]] | None] = mapped_column(JSON(none_as_null=True))
+    tool_call_id: Mapped[str | None] = mapped_column(String(64))
+    tool_name: Mapped[str | None] = mapped_column(String(64))
+    generated_questions_json: Mapped[list[dict[str, JsonValue]] | None] = mapped_column(
+        JSON(none_as_null=True)
+    )
+    tool_trace_json: Mapped[list[dict[str, JsonValue]] | None] = mapped_column(JSON(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utc_now, server_default=func.current_timestamp()
+    )
 
 
 def verify_application_schema(database_engine: Engine) -> None:

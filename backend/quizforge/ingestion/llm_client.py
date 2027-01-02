@@ -1,13 +1,14 @@
 import logging
 from json import JSONDecodeError, dumps
 from time import perf_counter
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 import httpx
 import openai
 from openai.types.chat import (
     ChatCompletion,
     ChatCompletionMessageParam,
+    ChatCompletionToolChoiceOptionParam,
     ChatCompletionToolParam,
 )
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
@@ -140,9 +141,93 @@ _GRADE_TOOL: ChatCompletionToolParam = {
 }
 
 
+class LLMToolCall(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    name: str
+    arguments: str
+
+
+class LLMChatResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    content: str = ""
+    tool_calls: list[LLMToolCall] = Field(default_factory=list)
+    finish_reason: str | None = None
+    output_tokens: int | None = None
+
+
 class LLMClient(Protocol):
     def extract(self, text: str, validation_error: str | None = None) -> str:
         """Return the raw function arguments for extraction validation."""
+
+
+class ChatLLMClient(Protocol):
+    def chat_with_tools(
+        self,
+        messages: list[ChatCompletionMessageParam],
+        tools: list[ChatCompletionToolParam] | None = None,
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        tool_choice: ChatCompletionToolChoiceOptionParam | None = None,
+        timeout_seconds: float | None = None,
+    ) -> LLMChatResponse:
+        """Run one OpenAI-compatible chat turn with optional tool schemas."""
+
+
+def _extract_chat_response(response: ChatCompletion) -> LLMChatResponse:
+    choices = getattr(response, "choices", None)
+    if not isinstance(choices, list) or not choices:
+        raise QuizForgeError(ErrorCode.LLM_UPSTREAM_ERROR, "模型未返回有效回复")
+    choice = choices[0]
+    message = getattr(choice, "message", None)
+    if message is None:
+        raise QuizForgeError(ErrorCode.LLM_UPSTREAM_ERROR, "模型未返回有效消息")
+
+    raw_content = getattr(message, "content", None)
+    content = raw_content if isinstance(raw_content, str) else ""
+
+    parsed_calls: list[LLMToolCall] = []
+    raw_tool_calls = getattr(message, "tool_calls", None)
+    if isinstance(raw_tool_calls, list):
+        for index, tool_call in enumerate(raw_tool_calls):
+            if getattr(tool_call, "type", None) != "function":
+                continue
+            function = getattr(tool_call, "function", None)
+            name = getattr(function, "name", None)
+            arguments = getattr(function, "arguments", None)
+            call_id = getattr(tool_call, "id", None)
+            if isinstance(name, str) and name.strip() and isinstance(arguments, str):
+                parsed_calls.append(
+                    LLMToolCall(
+                        id=call_id if isinstance(call_id, str) and call_id.strip() else f"call_{index + 1}",
+                        name=name.strip(),
+                        arguments=arguments,
+                    )
+                )
+
+    usage = getattr(response, "usage", None)
+    completion_tokens = getattr(usage, "completion_tokens", None)
+    output_tokens = completion_tokens if isinstance(completion_tokens, int) else None
+    raw_finish = getattr(choice, "finish_reason", None)
+    finish_reason = raw_finish if isinstance(raw_finish, str) else None
+    return LLMChatResponse(
+        content=content,
+        tool_calls=parsed_calls,
+        finish_reason=finish_reason,
+        output_tokens=output_tokens,
+    )
+
+
+def _count_message_chars(messages: list[ChatCompletionMessageParam]) -> int:
+    total = 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            total += len(content)
+    return total
 
 
 def _extract_arguments(response: ChatCompletion, tool_name: str) -> str:
@@ -190,6 +275,89 @@ class OpenAICompatibleClient:
             {"role": "user", "content": text},
         ], _GRADE_TOOL, len(text), False))
 
+    def chat_with_tools(
+        self,
+        messages: list[ChatCompletionMessageParam],
+        tools: list[ChatCompletionToolParam] | None = None,
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        tool_choice: ChatCompletionToolChoiceOptionParam | None = None,
+        timeout_seconds: float | None = None,
+    ) -> LLMChatResponse:
+        """Run one chat completion turn supporting OpenAI function tool calling."""
+        started_at = perf_counter()
+        api_key = self._settings.llm_api_key.get_secret_value().strip()
+        active_model = (model or "").strip() or self._settings.llm_model
+        active_temp = self._settings.llm_temperature if temperature is None else temperature
+        input_chars = _count_message_chars(messages)
+        output_tokens: int | None = None
+        returned_tool_calls = 0
+        try:
+            client = self._ensure_client(api_key)
+            kwargs: dict[str, Any] = {
+                "messages": messages,
+                "model": active_model,
+                "temperature": active_temp,
+            }
+            if tools:
+                kwargs["tools"] = tools
+                kwargs["tool_choice"] = "auto" if tool_choice is None else tool_choice
+            if timeout_seconds is not None:
+                kwargs["timeout"] = timeout_seconds
+
+            response = cast(ChatCompletion, client.chat.completions.create(**kwargs))
+            parsed = _extract_chat_response(response)
+            output_tokens = parsed.output_tokens
+            returned_tool_calls = len(parsed.tool_calls)
+            return parsed
+        except QuizForgeError:
+            raise
+        except (openai.APITimeoutError, httpx.TimeoutException, TimeoutError):
+            raise RetryableLLMError(ErrorCode.LLM_TIMEOUT, "模型调用超时") from None
+        except (ConnectionError, openai.APIConnectionError, httpx.NetworkError):
+            raise RetryableLLMError(ErrorCode.LLM_UPSTREAM_ERROR, "模型服务连接中断") from None
+        except openai.APIStatusError as error:
+            if error.status_code in (408, 409, 429) or error.status_code >= 500:
+                raise RetryableLLMError(ErrorCode.LLM_UPSTREAM_ERROR, "模型服务暂时不可用") from None
+            raise QuizForgeError(ErrorCode.LLM_UPSTREAM_ERROR, "模型服务调用失败") from None
+        except (
+            JSONDecodeError,
+            UnicodeError,
+            httpx.HTTPError,
+            httpx.InvalidURL,
+            openai.OpenAIError,
+        ):
+            raise QuizForgeError(ErrorCode.LLM_UPSTREAM_ERROR, "模型服务调用失败") from None
+        finally:
+            logger.info(
+                "LLM 对话调用",
+                extra={
+                    "fields": {
+                        "model": active_model.replace(api_key, "***") if api_key else active_model,
+                        "tool_count": len(tools) if tools else 0,
+                        "returned_tool_calls": returned_tool_calls,
+                        "input_chars": input_chars,
+                        "output_tokens": output_tokens,
+                        "duration_ms": round((perf_counter() - started_at) * 1000, 2),
+                    },
+                },
+            )
+
+    def _ensure_client(self, api_key: str) -> openai.OpenAI:
+        if not api_key:
+            raise QuizForgeError(ErrorCode.LLM_UPSTREAM_ERROR, "未配置模型密钥")
+        if self._client is None:
+            # SDK debug logs can contain complete requests and response headers.
+            logging.getLogger("openai._base_client").setLevel(logging.WARNING)
+            self._client = openai.OpenAI(
+                base_url=self._settings.llm_base_url,
+                api_key=api_key,
+                timeout=self._settings.llm_timeout_seconds,
+                max_retries=0,
+            )
+        return self._client
+
     def _call_tool(
         self, messages: list[ChatCompletionMessageParam], tool: ChatCompletionToolParam,
         input_chars: int, is_retry: bool,
@@ -202,19 +370,8 @@ class OpenAICompatibleClient:
         if tool_name == _TOOL_NAME:
             model = self._settings.extraction_model.strip() or model
         try:
-            if not api_key:
-                raise QuizForgeError(ErrorCode.LLM_UPSTREAM_ERROR, "未配置模型密钥")
-            if self._client is None:
-                # SDK debug logs can contain complete requests and response headers.
-                logging.getLogger("openai._base_client").setLevel(logging.WARNING)
-                self._client = openai.OpenAI(
-                    base_url=self._settings.llm_base_url,
-                    api_key=api_key,
-                    timeout=self._settings.llm_timeout_seconds,
-                    max_retries=0,
-                )
-
-            response = self._client.chat.completions.create(
+            client = self._ensure_client(api_key)
+            response = client.chat.completions.create(
                 messages=messages,
                 model=model,
                 temperature=self._settings.llm_temperature,

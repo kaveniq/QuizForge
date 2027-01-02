@@ -137,9 +137,9 @@ def test_full_chain_002_to_head_in_one_step_and_upgrade_is_idempotent(tmp_path: 
     _upgrade(engine, "002")
 
     upgrade_database(engine)
-    assert _revision(engine) == "005"
+    assert _revision(engine) == "006"
     upgrade_database(engine)  # running init twice must be a no-op
-    assert _revision(engine) == "005"
+    assert _revision(engine) == "006"
     verify_application_schema(engine)
     engine.dispose()
 
@@ -218,7 +218,7 @@ def test_005_on_sqlite_backup_preserves_every_v040_column_and_row(legacy_003: En
     migrated = create_database_engine(f"sqlite:///{copy_path.as_posix()}")
     try:
         upgrade_database(migrated)
-        assert _revision(migrated) == "005" and _revision(legacy_003) == "004"
+        assert _revision(migrated) == "006" and _revision(legacy_003) == "004"
         verify_application_schema(migrated)
         with legacy_003.connect() as old, migrated.connect() as new:
             tables = set(inspect(legacy_003).get_table_names()) - {"alembic_version"}

@@ -13,21 +13,30 @@ from time import sleep
 from typing import Generic, TypeVar, cast
 
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, Select, func, literal, or_, select, update
+from sqlalchemy import ColumnElement, Select, case, func, literal, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, defer
 
 from quizforge.config import Settings
 from quizforge.domain.answer_format import read_answer, read_submission
-from quizforge.domain.enums import DocumentStatus, ExtractionFailureStatus, JudgeStatus, QuestionType
+from quizforge.domain.enums import (
+    DocumentStatus,
+    ExtractionFailureStatus,
+    JudgeStatus,
+    MasteryLevel,
+    QuestionType,
+)
+from quizforge.domain.mastery import derive_knowledge_point
 from quizforge.domain.schemas import (
     AssetPage, BankResponse, DocumentResponse, IssueFlagListItem, QuestionAsset, QuestionResponse,
     WrongRecord,
 )
+from quizforge.domain.tutor_schemas import GroundedQuestionItem
 from quizforge.persistence.database import Base
 from quizforge.persistence.models import (
     AnswerRecord, Bank, Document, ExtractionFailureRecord, IssueFlag, Question,
+    StudyMemory, TutorMessage, TutorSession,
 )
 
 Entity = TypeVar("Entity", bound=Base)
@@ -97,6 +106,26 @@ class BankRepository(_Repository[Bank]):
 
     def get_by_name(self, name: str) -> Bank | None:
         return self.session.scalar(select(Bank).where(Bank.name == name).order_by(Bank.id))
+
+    def find_by_name_fuzzy(self, query: str) -> builtins.list[Bank]:
+        normalized = query.strip()
+        if not normalized:
+            return []
+        exact = self.get_by_name(normalized)
+        if exact is not None:
+            return [exact]
+        substring_matches = list(
+            self.session.scalars(
+                select(Bank)
+                .where(Bank.name.contains(normalized, autoescape=True))
+                .order_by(Bank.id)
+            )
+        )
+        if substring_matches:
+            return substring_matches
+        all_banks = list(self.session.scalars(select(Bank).order_by(Bank.id)))
+        needle = normalized.casefold()
+        return [bank for bank in all_banks if _is_subsequence(needle, bank.name.casefold())]
 
     def get_summary(self, bank_id: int) -> BankResponse | None:
         row = self.session.execute(self._summaries().where(Bank.id == bank_id)).mappings().one_or_none()
@@ -278,6 +307,98 @@ class QuestionRepository(_Repository[Question]):
         )
         return [(question_type, stem) for question_type, stem in rows]
 
+    def search_for_tutor(
+        self,
+        *,
+        bank_ids: Iterable[int] | None = None,
+        knowledge_point: str | None = None,
+        keyword: str | None = None,
+        wrong_only: bool = False,
+        question_type: QuestionType | None = None,
+        limit: int = 5,
+    ) -> tuple[builtins.list[GroundedQuestionItem], int]:
+        latest_is_correct = (
+            select(AnswerRecord.is_correct)
+            .where(
+                AnswerRecord.question_id == Question.id,
+                AnswerRecord.is_correct.is_not(None),
+                or_(AnswerRecord.judge_status.is_(None), AnswerRecord.judge_status == JudgeStatus.GRADED),
+            )
+            .order_by(AnswerRecord.answered_at.desc(), AnswerRecord.id.desc())
+            .limit(1)
+            .correlate(Question)
+            .scalar_subquery()
+        )
+        query = select(
+            Question.id.label("question_id"),
+            Document.bank_id,
+            Question.document_id,
+            Question.question_no,
+            Question.type,
+            Question.stem,
+            Question.options,
+            Question.answer,
+            Question.analysis,
+            Question.key_points,
+            Question.source_excerpt,
+            Document.filename.label("source_filename"),
+            latest_is_correct.label("latest_is_correct"),
+        ).join(Document, Document.id == Question.document_id)
+
+        if bank_ids is not None:
+            bank_id_list = list(bank_ids)
+            if not bank_id_list:
+                return [], 0
+            query = query.where(Document.bank_id.in_(bank_id_list))
+        if question_type is not None:
+            query = query.where(Question.type == question_type)
+        if knowledge_point:
+            query = query.where(
+                or_(
+                    Document.filename.contains(knowledge_point, autoescape=True),
+                    Question.source_excerpt.contains(knowledge_point, autoescape=True),
+                    Question.stem.contains(knowledge_point, autoescape=True),
+                )
+            )
+        if keyword:
+            query = query.where(
+                or_(
+                    Question.stem.contains(keyword, autoescape=True),
+                    Question.analysis.contains(keyword, autoescape=True),
+                )
+            )
+        if wrong_only:
+            query = query.where(latest_is_correct.is_(False))
+
+        total = self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        wrong_priority = case((latest_is_correct.is_(False), 0), else_=1)
+        rows = self.session.execute(
+            query.order_by(wrong_priority, Question.document_id, Question.order_index).limit(limit)
+        ).mappings()
+        items = [
+            GroundedQuestionItem.model_validate(
+                {
+                    "question_id": row["question_id"],
+                    "bank_id": row["bank_id"],
+                    "document_id": row["document_id"],
+                    "knowledge_point": derive_knowledge_point(
+                        row["source_filename"], row["source_excerpt"]
+                    ),
+                    "question_no": row["question_no"],
+                    "type": row["type"],
+                    "stem": row["stem"],
+                    "options": row["options"],
+                    "answer": read_answer(row["type"], row["answer"]),
+                    "analysis": row["analysis"],
+                    "key_points": row["key_points"],
+                    "source_filename": row["source_filename"],
+                    "is_latest_wrong": row["latest_is_correct"] is False,
+                }
+            )
+            for row in rows
+        ]
+        return items, total
+
     def list(
         self, bank_id: int | None = None, document_id: int | None = None,
         skip: int = 0, limit: int = 20,
@@ -445,6 +566,55 @@ class AnswerRecordRepository(_Repository[AnswerRecord]):
     def delete(self, record: AnswerRecord) -> None:
         self._delete(record)
 
+    def question_outcomes_for_stats(
+        self, bank_ids: Iterable[int] | None = None
+    ) -> builtins.list[tuple[int, str, int, str, int, str, bool | None]]:
+        """Return (bank_id, bank_name, document_id, filename, question_id, source_excerpt, latest_is_correct)."""
+        latest_is_correct = (
+            select(AnswerRecord.is_correct)
+            .where(
+                AnswerRecord.question_id == Question.id,
+                AnswerRecord.is_correct.is_not(None),
+                or_(AnswerRecord.judge_status.is_(None), AnswerRecord.judge_status == JudgeStatus.GRADED),
+            )
+            .order_by(AnswerRecord.answered_at.desc(), AnswerRecord.id.desc())
+            .limit(1)
+            .correlate(Question)
+            .scalar_subquery()
+        )
+        query = (
+            select(
+                Bank.id,
+                Bank.name,
+                Document.id,
+                Document.filename,
+                Question.id,
+                Question.source_excerpt,
+                latest_is_correct,
+            )
+            .join(Document, Document.bank_id == Bank.id)
+            .join(Question, Question.document_id == Document.id)
+            .order_by(Bank.id, Document.id, Question.order_index, Question.id)
+        )
+        if bank_ids is not None:
+            bank_id_list = list(bank_ids)
+            if not bank_id_list:
+                return []
+            query = query.where(Bank.id.in_(bank_id_list))
+        rows = self.session.execute(query).all()
+        return [
+            (
+                int(bank_id),
+                str(bank_name),
+                int(document_id),
+                str(filename),
+                int(question_id),
+                str(source_excerpt),
+                is_correct,
+            )
+            for bank_id, bank_name, document_id, filename, question_id, source_excerpt, is_correct in rows
+        ]
+
 
 class IssueFlagRepository(_Repository[IssueFlag]):
     model = IssueFlag
@@ -468,6 +638,180 @@ class IssueFlagRepository(_Repository[IssueFlag]):
 
     def delete(self, issue: IssueFlag) -> None:
         self._delete(issue)
+
+
+class StudyMemoryRepository(_Repository[StudyMemory]):
+    model = StudyMemory
+
+    def get_by_key(self, user_id: str, bank_id: int, knowledge_point: str) -> StudyMemory | None:
+        return self.session.scalar(
+            select(StudyMemory)
+            .where(
+                StudyMemory.user_id == user_id,
+                StudyMemory.bank_id == bank_id,
+                StudyMemory.knowledge_point == knowledge_point,
+            )
+            .order_by(StudyMemory.id)
+        )
+
+    def lock_by_key(self, user_id: str, bank_id: int, knowledge_point: str) -> StudyMemory | None:
+        self.session.execute(
+            update(StudyMemory)
+            .where(
+                StudyMemory.user_id == user_id,
+                StudyMemory.bank_id == bank_id,
+                StudyMemory.knowledge_point == knowledge_point,
+            )
+            .values(updated_at=StudyMemory.updated_at)
+        )
+        return self.get_by_key(user_id, bank_id, knowledge_point)
+
+    def list_memories(
+        self,
+        *,
+        user_id: str,
+        bank_ids: Iterable[int] | None = None,
+        knowledge_point: str | None = None,
+        mastery_level: MasteryLevel | None = None,
+        skip: int = 0,
+        limit: int = 20,
+    ) -> tuple[builtins.list[StudyMemory], int]:
+        query = select(StudyMemory).where(StudyMemory.user_id == user_id)
+        if bank_ids is not None:
+            bank_id_list = list(bank_ids)
+            if not bank_id_list:
+                return [], 0
+            query = query.where(StudyMemory.bank_id.in_(bank_id_list))
+        if knowledge_point:
+            query = query.where(StudyMemory.knowledge_point.contains(knowledge_point, autoescape=True))
+        if mastery_level is not None:
+            query = query.where(StudyMemory.mastery_level == mastery_level)
+        total = self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = self.session.scalars(
+            query.order_by(StudyMemory.mastery_score.asc(), StudyMemory.updated_at.desc(), StudyMemory.id.asc())
+            .offset(skip)
+            .limit(limit)
+        )
+        return list(rows), total
+
+    def map_by_bank_and_kp(
+        self, user_id: str, bank_ids: Iterable[int]
+    ) -> dict[tuple[int, str], StudyMemory]:
+        bank_id_list = list(bank_ids)
+        if not bank_id_list:
+            return {}
+        rows = self.session.scalars(
+            select(StudyMemory)
+            .where(StudyMemory.user_id == user_id, StudyMemory.bank_id.in_(bank_id_list))
+            .order_by(StudyMemory.id)
+        )
+        return {(row.bank_id, row.knowledge_point): row for row in rows}
+
+    def delete(self, memory: StudyMemory) -> None:
+        self._delete(memory)
+
+
+class TutorSessionRepository:
+    """Repository for AI tutor sessions (string UUID primary key)."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get(self, session_id: str) -> TutorSession | None:
+        return self.session.get(TutorSession, session_id)
+
+    def get_for_user(self, session_id: str, user_id: str) -> TutorSession | None:
+        return self.session.scalar(
+            select(TutorSession).where(
+                TutorSession.session_id == session_id,
+                TutorSession.user_id == user_id,
+            )
+        )
+
+    def create(self, entity: TutorSession) -> TutorSession:
+        self.session.add(entity)
+        self.session.flush()
+        return entity
+
+    def update(self, entity: TutorSession) -> TutorSession:
+        self.session.flush([entity])
+        return entity
+
+    def list_sessions(
+        self,
+        *,
+        user_id: str,
+        bank_id: int | None = None,
+        skip: int = 0,
+        limit: int = 20,
+    ) -> tuple[builtins.list[tuple[TutorSession, int]], int]:
+        base = select(TutorSession.session_id).where(TutorSession.user_id == user_id)
+        if bank_id is not None:
+            base = base.where(TutorSession.bank_id == bank_id)
+        total = self.session.scalar(select(func.count()).select_from(base.subquery())) or 0
+
+        msg_count = (
+            select(func.count())
+            .select_from(TutorMessage)
+            .where(TutorMessage.session_id == TutorSession.session_id)
+            .correlate(TutorSession)
+            .scalar_subquery()
+        )
+        query = select(TutorSession, msg_count.label("message_count")).where(
+            TutorSession.user_id == user_id
+        )
+        if bank_id is not None:
+            query = query.where(TutorSession.bank_id == bank_id)
+        rows = self.session.execute(
+            query.order_by(TutorSession.updated_at.desc(), TutorSession.session_id.desc())
+            .offset(skip)
+            .limit(limit)
+        ).all()
+        return [(session_obj, int(count or 0)) for session_obj, count in rows], total
+
+    def delete(self, entity: TutorSession) -> int:
+        deleted_messages = (
+            self.session.scalar(
+                select(func.count())
+                .select_from(TutorMessage)
+                .where(TutorMessage.session_id == entity.session_id)
+            )
+            or 0
+        )
+        self.session.delete(entity)
+        self.session.flush()
+        self.session.expire_all()
+        return int(deleted_messages)
+
+
+class TutorMessageRepository(_Repository[TutorMessage]):
+    model = TutorMessage
+
+    def list_for_session(
+        self, session_id: str, limit: int | None = None
+    ) -> builtins.list[TutorMessage]:
+        query = select(TutorMessage).where(TutorMessage.session_id == session_id)
+        if limit is not None:
+            rows = list(
+                self.session.scalars(
+                    query.order_by(TutorMessage.id.desc()).limit(limit)
+                )
+            )
+            rows.reverse()
+            return rows
+        return list(self.session.scalars(query.order_by(TutorMessage.id.asc())))
+
+    def create_many(self, messages: Iterable[TutorMessage]) -> None:
+        self.session.add_all(messages)
+        self.session.flush()
+
+    def delete(self, message: TutorMessage) -> None:
+        self._delete(message)
+
+
+def _is_subsequence(needle: str, haystack: str) -> bool:
+    iterator = iter(haystack)
+    return all(char in iterator for char in needle)
 
 
 def backup_database(engine: Engine, settings: Settings) -> Path:
