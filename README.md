@@ -4,10 +4,10 @@
 - 📄 将教师下发的 `.docx` 题库抽取为结构化题库，支持作答判题、查看解析、标记异常与人工订正。
 - 🛠️ 按生产级工程标准交付，以 `AGENTS.md` 与 `docs/00`–`11` 文档体系作为唯一事实源。
 
-[![Version](https://img.shields.io/badge/Version-v0.4.1-1a7f37?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.5.0-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.4.1-0969da?style=flat-square)](./CHANGELOG.md#v041)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.5.0-0969da?style=flat-square)](./CHANGELOG.md#v050)
 
 ---
 
@@ -18,6 +18,14 @@
 | [**📚 题库与导入**](./docs/04-question-schema.md) | 按课程管理单层题库。上传 `.docx` 后分块抽取六种题型，使用文件哈希检查重复导入。 | `python-docx` `OpenAI SDK` |
 | [**🧩 失败明细与补录**](./docs/05-api-contract.md) | 点击文档名查看失败原因，对照原文重新识别或人工补录。新增题目追加到文档末尾。 | `Alembic` `SQLite` |
 | [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文顺序作答，查看判题结果、参考答案与解析。可回看错题、标记异常并手动订正题目。 | `FastAPI` `Vue 3` |
+
+#### v0.5.0 版本更新（Release Notes）
+
+- **DOCX 段落与表格真实阅读顺序提取**。升级 `DocxParser` 遍历 `document.element.body` 子节点（`CT_P` 与 `CT_Tbl`），表格按行以 ` | ` 拼接并跳过水平/垂直合并续接单元格，确保表格排版题目、选项与答案不漏提、不重复、不错位。
+- **可插拔工业级脏数据清洗规则链**。在零 Web/ORM 侵入的 `quizforge/pipeline/` 中构建可插拔清洗规则链，支持异常不可见字符与空白清理、高频重复页眉/页脚/水印与孤立页码剔除（保护合法短选项与常见题型/答案标题）、PDF 转 Word 断行与英文连字符智能缝合、标点/题号/选项/带编号空位/答案解析标签规整，并输出结构化 `NormalizeReport` 清洗摘要。
+- **题答分离自动对齐与零重叠原子切块**。自动识别文档末尾或章节末尾的集中参考答案区（如 `1-5 ABCDA`、`1.A 2.B`、`1. A（解析：...）`）并按题号回填对齐正文题目，剥离已消费答案区；切块阶段严格按完整题目原子块打包，chunk 间保持 0 字符重叠，超长无题号文本仅在换行/句末标点/词边界切分。
+- **标准干净文本中间资产与只读预览/导出 API**。Alembic `005` 无损新增 `canonical_text`、`cleaned_at`、`cleaning_summary` 与去重跳过计数列；新增只读接口 `GET /api/v1/documents/{document_id}/canonical-text`（支持 JSON 预览与 `?download=true&format=md|txt` 导出），文档详情页新增「预览干净文本」弹窗与「导出文本」按钮。
+- **去重跳过与待处理失败彻底分家**。同步/异步导入因 `content_hash` 命中的重复题仅累加 `skipped_duplicate_count` / `duplicate_skipped_count`，不再写入待处理失败明细表，也不计入失败计数；文档详情页在有去重记录时展示轻量提示「去重跳过 N 条」。
 
 #### v0.4.1 版本更新（Release Notes）
 
@@ -88,6 +96,10 @@ Set-Location ..
 | `EXTRACTION_MAX_CONCURRENCY` | `4` | 后台提取的最大并发调用数。 |
 | `EXTRACTION_RULE_FIRST` | `true` | 启用规则优先提取。 |
 | `EXTRACTION_LLM_MAX_RETRIES` | `2` | 模型限流及瞬时错误的额外重试次数。 |
+| `PIPELINE_STRIP_HEADERS_FOOTERS` | `true` | 是否剔除高频重复页眉/页脚/水印与孤立页码行。 |
+| `PIPELINE_STITCH_BROKEN_LINES` | `true` | 是否智能缝合 PDF 转 Word 断行与选项/单词劈断。 |
+| `PIPELINE_MERGE_DETACHED_ANSWERS` | `true` | 是否自动识别并对齐集中参考答案区。 |
+| `PIPELINE_HEADER_FOOTER_MIN_REPEAT` | `3` | 判定页眉/页脚/水印的最少重复行次数（至少 2）。 |
 | `DB_BUSY_TIMEOUT_MS` | `15000` | SQLite 锁等待超时毫秒数（文件型数据库同时启用 WAL 模式）。 |
 | `SUBJECTIVE_JUDGE_MODE` | `ai` | 主观题使用 AI 判题，设为 `self_eval` 可直接自评。 |
 | `FRONTEND_DIST_DIR` | `frontend/dist` | 后端托管的前端构建目录，相对路径从仓库根目录算起。 |
@@ -120,11 +132,15 @@ npm install
 npm run dev
 ```
 
-手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.4.1","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.5.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
 
 ---
 
 ### 🔄 版本升级
+
+#### 升级到 v0.5.0
+
+支持从标准 v0.1.0–v0.4.1 数据库原地无损升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `005` 在 `documents` 与 `import_jobs` 上仅新增可空或带默认值的列（`canonical_text`、`cleaned_at`、`cleaning_summary`、`duplicate_skipped_count`、`skipped_duplicate_count`），完整保留历史题目、作答、失败明细与任务记录。启动脚本不会自动迁移。
 
 #### 升级到 v0.4.0
 
@@ -180,4 +196,4 @@ v0.2.0 新增查看文档失败明细与单条订正补录：展开题库后点�
 
 ---
 
-<sub>✨ QuizForge v0.4.1 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
+<sub>✨ QuizForge v0.5.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
