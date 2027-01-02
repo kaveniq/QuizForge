@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from threading import Lock
 
 from pydantic import JsonValue
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from quizforge.domain.answer_format import store_answer
@@ -75,8 +75,11 @@ def _prepare_chunk(result: ChunkResult) -> tuple[list[_PreparedQuestion], list[_
     return questions, failures, intra_duplicates
 
 
-def _build_job_summary(job: ImportJob, canonical_text: str | None) -> ImportJobSummary:
-    has_canonical_text = bool(canonical_text and canonical_text.strip())
+def _has_canonical_text_expr() -> ColumnElement[bool]:
+    return func.length(func.trim(func.coalesce(Document.canonical_text, ""), " \t\n\r")) > 0
+
+
+def _build_job_summary(job: ImportJob, has_canonical_text: bool) -> ImportJobSummary:
     return ImportJobSummary.model_validate(
         {
             "job_id": job.job_id,
@@ -90,7 +93,7 @@ def _build_job_summary(job: ImportJob, canonical_text: str | None) -> ImportJobS
             "created_questions_count": job.created_questions_count,
             "failed_items_count": job.failed_items_count,
             "skipped_duplicate_count": job.skipped_duplicate_count,
-            "has_canonical_text": has_canonical_text,
+            "has_canonical_text": bool(has_canonical_text),
             "error_message": job.error_message,
         }
     )
@@ -98,23 +101,26 @@ def _build_job_summary(job: ImportJob, canonical_text: str | None) -> ImportJobS
 
 def latest_jobs(session: Session, document_ids: Iterable[int]) -> dict[int, ImportJobSummary]:
     rows = session.execute(
-        select(ImportJob, Document.canonical_text)
+        select(ImportJob, _has_canonical_text_expr())
         .join(Document, Document.id == ImportJob.document_id)
         .where(ImportJob.document_id.in_(document_ids))
         .order_by(ImportJob.created_at, ImportJob.job_id)
     ).all()
-    return {job.document_id: _build_job_summary(job, canonical_text) for job, canonical_text in rows}
+    return {
+        job.document_id: _build_job_summary(job, bool(has_canonical_text))
+        for job, has_canonical_text in rows
+    }
 
 
 def get_job(session: Session, *, job_id: str | None = None, document_id: int | None = None) -> ImportJobSummary:
     if document_id is None:
         row = session.execute(
-            select(ImportJob, Document.canonical_text)
+            select(ImportJob, _has_canonical_text_expr())
             .join(Document, Document.id == ImportJob.document_id)
             .where(ImportJob.job_id == job_id)
         ).one_or_none()
         if row is not None:
-            return _build_job_summary(row[0], row[1])
+            return _build_job_summary(row[0], bool(row[1]))
     else:
         summary = latest_jobs(session, [document_id]).get(document_id)
         if summary:
