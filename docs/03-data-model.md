@@ -126,9 +126,7 @@ pending → failed
 
 v0.3.0 通过 Alembic `003` 添加可空字段、扩展题型约束并放宽 `is_correct` 的非空限制。保持历史题目、作答与失败项原值。失败项重识别成功保留首题外键及 `retry_question_ids`（可空 JSON 数组，记录本次补录的所有题目 ID）。未完成自评的记录不参与统计及每题最近一次已判作答的错题筛选。
 
-1. **文档导入事务**：插入 document → 插入所有校验通过的题目 → 更新 document 统计与状态，写库操作在一个事务内完成。
-   - 抽取结果为 0 条合法题目（如全为不支持题型、或解析/校验全失败）属于**正常业务结果**：在事务内提交 `status = failed`、`question_count = 0` 与 `extraction_report`，并由接口返回 `422 EXTRACTION_FAILED`。
-   - 发生 LLM 上游错误/超时（`502`/`504`）或数据库/系统异常时：**整体回滚**，不留半份数据，也不保留 `failed` 文档记录（避免阻塞后续重传），同时清理本次已落盘的临时上传文件。
+1. **v0.4.0 后台导入**。原文件、Document 和 queued 任务一起受理。每个块单独提交合法题目、失败原文、任务和文档计数。其他会话可立即读取。处理异常保留已提交的块并记录终态。成功或部分成功后执行备份。
 2. **人工编辑题目**：校验通过后单条更新，并刷新 `updated_at`；若更新后 `answer` 非空则置 `review_status = corrected`，若 `answer` 仍为空字符串则保持 `review_status = unverified`。
 3. **提交作答**：插入记录与返回判题结果在同一事务内。
 4. **删除题库/文档**：先在事务内统计将删除的文档数、题目数等（并记录对应 `file_path`），执行级联删除并提交事务；事务提交成功后，同步删除磁盘 `uploads/` 中对应的原始文件（文件不存在时忽略）。
@@ -146,3 +144,8 @@ v0.3.0 通过 Alembic `003` 添加可空字段、扩展题型约束并放宽 `is
 - 备份对象：`data/quizforge.db` + `data/uploads/`
 - 方式：SQLite 在线备份（`sqlite3 .backup` 或 Python `Connection.backup`），不得直接复制正在写入的 db 文件
 - 频率：每次成功导入后自动备份一次，保留最近 10 份，路径 `data/backups/`
+
+## 10. Alembic 004 后台任务与题目来源
+
+`import_jobs` 以 `job_id`（UUID 字符串）为主键，`document_id` 外键随文档级联删除。记录创建时间、状态、阶段、错误消息及接口契约中的六个块/产出计数。文档的 pending 状态覆盖排队及运行期。
+`questions` 增加可空的 `extraction_source`（rule、llm、manual）、`content_hash`（64 位十六进制）和 `import_job_id`。同文档非空哈希唯一。历史行三个字段均为 NULL，既有作答与缺原文失败项保留。哈希标识导入时的内容；后续人工编辑保留其导入来源。

@@ -84,29 +84,19 @@
 | bank_id | integer | 是 | 目标题库，不存在 → 404 `BANK_NOT_FOUND` |
 | file | file | 是 | `.docx`，≤ 10 MB |
 
-处理：同步执行"保存文件 → 解析文本 → 分块抽取 → 逐题校验入库"。
+校验文件扩展名、大小、题库与全局文件哈希后持久化上传及任务，返回 `202`。相同文件（包括导入中）仍返回 `409 DUPLICATE_DOCUMENT`。解析和模型错误通过进度与失败明细查询。
 
-响应 `201`：
 ```json
-{
-  "document": {
-    "id": 12,
-    "bank_id": 1,
-    "filename": "复习题.docx",
-    "status": "partial",
-    "question_count": 48,
-    "failed_count": 2,
-    "created_at": "..."
-  },
-  "preview": [ { "id": 101, "order_index": 1, "question_no": "1", "type": "single", "stem": "..." } ],
-  "report": [ { "reason": "V4: 答案不在选项内", "excerpt": "3. 下列关于..." } ]
-}
+{"document_id":12,"job_id":"b4a9da7d-4781-4e3d-8842-68c460614a12","status":"queued"}
 ```
-- `preview` 最多返回前 10 条。
-- 抽取 0 题成功：返回 `422 EXTRACTION_FAILED`，`detail` 含 `document_id`、`status`、`report`；文档记录保留（状态 `failed`），题目为零。
-- 上游 LLM 错误/超时（`502 LLM_UPSTREAM_ERROR` / `504 LLM_TIMEOUT`）或系统异常：事务回滚，不保留 `failed` 文档记录，并清理临时落盘文件。
 
-错误：`409 DUPLICATE_DOCUMENT`（`detail` 含原文档题库名、文件名、导入时间）、`400 INVALID_FILE_TYPE`、`400 FILE_TOO_LARGE`、`422 EXTRACTION_FAILED`、`502 LLM_UPSTREAM_ERROR`、`504 LLM_TIMEOUT`。
+### GET `/api/v1/documents/{document_id}/import-status` 与 GET `/api/v1/import-jobs/{job_id}`
+
+返回同一任务摘要。字段为 `document_id`、`job_id`、`status`、`stage`、`total_chunks`、`completed_chunks`、`rule_extracted_count`、`llm_extracted_count`、`created_questions_count`、`failed_items_count`、`error_message`。状态为 queued、running、success、partial 或 failed。阶段为 queued、parse、normalize、chunk、extract、validate、finished。计数从零开始，规则与模型计数为各自实际入库题数。未知任务或历史文档没有任务时返回 404 IMPORT_JOB_NOT_FOUND。文档列表及失败页文档摘要增加 `latest_import_job`，历史文档为 null。
+
+### GET `/api/v1/assets/questions`
+
+可组合筛选 `bank_id`、`document_id`、`question_type`、`extraction_source`、`keyword`（题干字面子串）、`wrong_only`（最近一次已判作答错误）。分页用 `limit`（默认 20，上限 100）及 `offset`（默认 0）。响应含 items、total、limit、offset，每项为完整题目详情加 extraction_source、content_hash、import_job_id。顺序同题目列表。
 
 ### GET `/api/v1/banks/{bank_id}/documents`
 

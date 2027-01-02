@@ -23,6 +23,10 @@
 | `LLM_TEMPERATURE` | 否 | `0.1` | 抽取温度，不得高于 0.3 |
 | `EXTRACT_CHUNK_CHARS` | 否 | `6000` | 单块字符上限 |
 | `EXTRACT_CHUNK_OVERLAP` | 否 | `200` | 相邻块重叠字符数 |
+| `EXTRACTION_MODEL` | 否 | 空 | 提取专用模型，空值沿用 LLM_MODEL |
+| `EXTRACTION_MAX_CONCURRENCY` | 否 | 4 | 本实例同时进行的模型提取调用上限，至少 1 |
+| `EXTRACTION_RULE_FIRST` | 否 | true | 优先规则提取 |
+| `EXTRACTION_LLM_MAX_RETRIES` | 否 | 2 | 429、超时、瞬时上游错误的额外退避重试次数，至少 0 |
 | `DATABASE_URL` | 否 | `sqlite:///./data/quizforge.db` | 数据库连接 |
 | `DATA_DIR` | 否 | `./data` | 数据根目录（含 uploads、backups、logs） |
 | `MAX_UPLOAD_MB` | 否 | `10` | 上传大小上限 |
@@ -86,7 +90,7 @@ cd frontend && npm run dev
 
 1. `data/` 目录存在且可写。
 2. 数据库连接成功，`PRAGMA foreign_keys` 生效。
-3. `LLM_API_KEY` 非空；为空时启动**不阻塞**，但导入接口返回 502 并提示"未配置模型密钥"。
+3. `LLM_API_KEY` 非空；为空时启动**不阻塞**，规则仍可导入，需模型的片段进入失败明细。
 
 ## 5. 日志
 
@@ -138,3 +142,5 @@ sqlite3 data/quizforge.db ".backup data/backups/manual-$(date +%Y%m%d).db"
 2. 无鉴权，禁止直接暴露到公网；如需远程访问，走 SSH 隧道。
 3. `.env` 权限设为仅本人可读（`chmod 600`）。
 4. 上传文件只落盘不执行，文件名做净化（去除路径分隔符与 `..`）。
+
+后台任务在单进程 lifespan 管理，正常关闭等待正在运行的导入完成。异常退出后，重新启动会调度已受理的 queued 任务；已中断的 running 任务保留已提交内容并显示中断原因。需要重导时先处理已有文档。升级到 004 前通过 SQLite 在线备份及 uploads 备份保留回退点，再显式运行初始化命令。
