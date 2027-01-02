@@ -11,7 +11,7 @@ global state.
 import pytest
 
 from quizforge.domain import judge
-from quizforge.domain.enums import QuestionType
+from quizforge.domain.enums import SUBJECTIVE_TYPES, QuestionType
 from quizforge.domain.judge import (
     JUDGE_HANDLERS,
     JudgeResult,
@@ -23,6 +23,7 @@ from quizforge.domain.judge import (
 SINGLE = QuestionType.SINGLE
 MULTIPLE = QuestionType.MULTIPLE
 JUDGE = QuestionType.JUDGE
+FILL_BLANK = QuestionType.FILL_BLANK
 
 
 # ---------------------------------------------------------------------------
@@ -206,4 +207,33 @@ def test_register_judge_handler_extensibility_and_restore():
 
 
 def test_judge_handlers_covers_all_supported_types():
-    assert set(JUDGE_HANDLERS) == {SINGLE, MULTIPLE, JUDGE}
+    assert set(JUDGE_HANDLERS) == {
+        SINGLE, MULTIPLE, JUDGE, FILL_BLANK, *SUBJECTIVE_TYPES,
+    }
+
+
+def test_fill_blank_synonyms_case_and_width_normalization():
+    correct = [["北京", "北平"], ["中国"]]
+    result = judge_answer(FILL_BLANK, correct, ["  北平  ", "中国"])
+    assert result.is_correct is True
+    assert result.blank_results == [True, True]
+
+
+def test_fill_blank_wrong_blank_marks_overall_false():
+    correct = [["A"], ["B"]]
+    result = judge_answer(FILL_BLANK, correct, ["A", "C"])
+    assert result.is_correct is False
+    assert result.blank_results == [True, False]
+
+
+def test_fill_blank_fullwidth_punctuation_synonym():
+    correct = [["A；B", "A,B"]]
+    result = judge_answer(FILL_BLANK, correct, ["a,b"])
+    assert result.is_correct is True
+    assert result.blank_results == [True]
+
+
+def test_subjective_handler_returns_none_pending_service():
+    result = judge_answer(QuestionType.SHORT_ANSWER, "参考答案", "用户作答")
+    assert result.is_correct is None
+    assert result.answer_missing is False
