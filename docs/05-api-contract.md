@@ -33,6 +33,7 @@
 | 400 | `INVALID_INPUT` | 参数缺失、格式错误、长度越界 |
 | 404 | `BANK_NOT_FOUND` | 题库不存在 |
 | 404 | `DOCUMENT_NOT_FOUND` | 文档不存在 |
+| 404 | `IMPORT_JOB_NOT_FOUND` | 导入任务不存在或历史文档无导入任务 |
 | 404 | `QUESTION_NOT_FOUND` | 题目不存在 |
 | 404 | `ISSUE_NOT_FOUND` | 标记不存在 |
 | 409 | `DUPLICATE_BANK_NAME` | 题库名称重复 |
@@ -226,7 +227,7 @@ v0.3.0 扩展：填空的 `user_answer` 为有序字符串数组，数量须等�
 
 ### GET `/health`
 
-响应 `200`：`{ "status": "ok", "version": "0.2.0", "db": "ok" }`
+响应 `200`：`{ "status": "ok", "version": "0.4.0", "db": "ok" }`
 
 ## 8. 实现约束
 

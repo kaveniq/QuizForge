@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/badge/Version-v0.4.0-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.3.0-0969da?style=flat-square)](./CHANGELOG.md#v030)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.4.0-0969da?style=flat-square)](./CHANGELOG.md#v040)
 
 ---
 
@@ -70,10 +70,14 @@ Set-Location ..
 
 日常启动可双击 `start.bat` 或在 PowerShell 执行 `.\start.ps1`，浏览器默认打开 `http://127.0.0.1:8000`。更新源码后如已有旧构建，请先在 `frontend` 执行 `npm run build` 刷新页面。联调时执行 `.\start.bat --dev` 或 `.\start.ps1 -Dev`。用 Ctrl+C 或关闭启动窗口结束服务。旧库请先按「版本升级」备份并迁移。
 
-在 `backend/.env` 中可调整以下 v0.3.0 配置。
+在 `backend/.env` 中可调整提取、判题和启动配置。
 
 | 配置项 | 默认值 | 用途 |
 | :--- | :--- | :--- |
+| `EXTRACTION_MODEL` | 空 | 提取专用模型，空值沿用 LLM_MODEL。 |
+| `EXTRACTION_MAX_CONCURRENCY` | `4` | 后台提取的最大并发调用数。 |
+| `EXTRACTION_RULE_FIRST` | `true` | 启用规则优先提取。 |
+| `EXTRACTION_LLM_MAX_RETRIES` | `2` | 模型限流及瞬时错误的额外重试次数。 |
 | `SUBJECTIVE_JUDGE_MODE` | `ai` | 主观题使用 AI 判题，设为 `self_eval` 可直接自评。 |
 | `FRONTEND_DIST_DIR` | `frontend/dist` | 后端托管的前端构建目录，相对路径从仓库根目录算起。 |
 | `APP_HOST` | `127.0.0.1` | 一键启动时后端的监听地址。 |
@@ -105,15 +109,15 @@ npm install
 npm run dev
 ```
 
-手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.3.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.4.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
 
 ---
 
 ### 🔄 版本升级
 
-#### 升级到 v0.3.0
+#### 升级到 v0.4.0
 
-支持从标准 v0.1.0 或 v0.2.0 数据库原地升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `003` 保留原题、作答和失败摘要。没有留存原文的旧失败明细可以手动订正。启动脚本不会自动迁移。
+支持从标准 v0.1.0、v0.2.0 或 v0.3.0 数据库原地升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `004` 保留原题、作答和失败摘要。没有留存原文的旧失败明细可以手动订正。启动脚本不会自动迁移。
 
 #### 从 v0.1.0 升级到 v0.2.0
 
@@ -165,4 +169,4 @@ v0.2.0 新增查看文档失败明细与单条订正补录：展开题库后点�
 
 ---
 
-<sub>✨ QuizForge v0.3.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
+<sub>✨ QuizForge v0.4.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
