@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from quizforge.domain.answer_format import normalize_blank_placeholders
 from quizforge.domain.schemas import QuestionCandidate, RecognizedQuestion
 
 from .contracts import (
@@ -30,7 +31,7 @@ class Stages:
 
 
 def _match_text(text: str) -> str:
-    return " ".join(re.sub(r"_{2,}", "____", unicodedata.normalize("NFKC", text)).split()).casefold()
+    return " ".join(normalize_blank_placeholders(unicodedata.normalize("NFKC", text)).split()).casefold()
 
 
 def _extract_digits(value: object) -> str:

@@ -4,7 +4,7 @@ from typing import Protocol
 from sqlalchemy.orm import Session
 
 from quizforge.config import Settings, load_settings
-from quizforge.domain.answer_format import BLANK_PLACEHOLDER, UserAnswer, read_answer, read_submission
+from quizforge.domain.answer_format import UserAnswer, count_blanks, read_answer, read_submission
 from quizforge.domain.enums import SUBJECTIVE_TYPES, JudgeMode, JudgeStatus, QuestionType
 from quizforge.domain.judge import judge_answer
 from quizforge.domain.schemas import AnswerResponse, ExtendedAnswerResponse, OverrideRequest
@@ -194,7 +194,7 @@ class QuizService:
     @staticmethod
     def _check_submission(question: Question, submission: UserAnswer) -> None:
         if question.type == QuestionType.FILL_BLANK:
-            if not isinstance(submission, list) or len(submission) != question.stem.count(BLANK_PLACEHOLDER):
+            if not isinstance(submission, list) or len(submission) != count_blanks(question.stem):
                 raise QuizForgeError(ErrorCode.INVALID_INPUT, "填空题作答须按顺序提供每个空位的答案")
         elif not isinstance(submission, str):
             raise QuizForgeError(ErrorCode.INVALID_INPUT, "该题型须以字符串作答")

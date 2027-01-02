@@ -1,4 +1,5 @@
 export const BLANK_PLACEHOLDER = '____'
+export const BLANK_PATTERN = /_{3,}[^\S\r\n]*\d+[^\S\r\n]*_{3,}|_{3,}/g
 
 export const QUESTION_TYPE = Object.freeze({
   SINGLE: 'single',
@@ -18,9 +19,40 @@ export const QUESTION_TYPES = Object.freeze({
   [QUESTION_TYPE.SHORT_ANSWER]: { label: '简答', subjective: true },
 })
 
+export function splitBlanks(stem) {
+  if (typeof stem !== 'string' || !stem) return ['']
+  return stem.split(BLANK_PATTERN)
+}
+
+export function countBlanks(stem) {
+  if (typeof stem !== 'string' || !stem) return 0
+  return stem.match(BLANK_PATTERN)?.length ?? 0
+}
+
+export function normalizeBlankPlaceholders(stem) {
+  if (typeof stem !== 'string') return ''
+  return stem.replace(BLANK_PATTERN, BLANK_PLACEHOLDER)
+}
+
+export function appendBlankPlaceholder(stem) {
+  const text = typeof stem === 'string' ? stem : ''
+  if (!text) return BLANK_PLACEHOLDER
+  return text.endsWith('_') ? `${text} ${BLANK_PLACEHOLDER}` : `${text}${BLANK_PLACEHOLDER}`
+}
+
+export function removeBlankAt(stem, targetIndex) {
+  if (typeof stem !== 'string' || targetIndex < 0) return typeof stem === 'string' ? stem : ''
+  let current = 0
+  return stem.replace(BLANK_PATTERN, (match) => {
+    const matched = current === targetIndex
+    current += 1
+    return matched ? '' : match
+  })
+}
+
 export function emptyAnswer(question) {
   return QUESTION_TYPES[question.type]?.fill
-    ? question.stem.split(BLANK_PLACEHOLDER).slice(1).map(() => '')
+    ? Array.from({ length: countBlanks(question.stem) }, () => '')
     : ''
 }
 
