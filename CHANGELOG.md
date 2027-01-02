@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [v0.6.0]
+
+### 新增
+
+- 新增 100% 零业务/零框架侵入、纯标准库的通用测评底座 `backend/eval_harness/`：
+  - `schema.py`：统一数据契约（`SpotCheck`、`ExpectedSpec`、`EvalCase`、`TargetResult`、`GradeResult`、`CaseRunRecord`、`TagSummary`、`RunRecord`、`CaseDiff`、`TagDiff`、`DiffReport`）与 JSON 序列化/持久化；
+  - `dataset.py`：支持 `manifest.json`（已装 PyYAML 时可选支持 `.yaml`）、无 manifest 目录递归自动发现（按子目录提取 `tags` 并自动加载 `<stem>.expected.json`）与单文件输入，并提供 `generate_manifest` 模板生成；
+  - `target.py`：抽象被测接口 `BaseEvalTarget` 与动态插件注册表 `TargetRegistry`；
+  - `graders.py`：内置 5 个 0 元确定性 Code Grader（`ExecutionGrader`、`QuestionCountGrader`、`FailureRateGrader`、`SpotCheckGrader`、`CanonicalQualityGrader`）及零模型耦合的 `BaseLLMJudgeGrader` 抽象占位；
+  - `runner.py`：支持可配置并发度与单条异常隔离的批量执行、聚合统计与不可变 `RunRecord` 落盘；
+  - `reporter.py`：基线对比 `compare_runs`、终端摘要 `format_terminal_summary` 与零外部 CDN、全量 HTML 转义防 XSS 的自包含单文件 HTML 看板 `render_html_report`；
+  - `cli.py` & `__main__.py`：提供 `python -m eval_harness`（`run` / `compare` / `init-manifest`），按 `--target-module` 动态加载适配器。
+- 新增 QuizForge 双模式测评适配器 `backend/quizforge/eval_adapter.py`（注册名 `quizforge-pipeline`）：`offline` 模式 0 元直连清洗与规则预解析流水线；`e2e` 模式在隔离 `TemporaryDirectory` 中创建临时 SQLite 并执行 Alembic 升级到 head，运行完整异步导入流程后自动清理，不触碰真实数据库。
+- 在 `Settings` 与 `backend/.env.example` 新增 `EVAL_DEFAULT_OUTPUT_DIR`、`EVAL_DEFAULT_CONCURRENCY`、`EVAL_DEFAULT_MODE`、`EVAL_DEFAULT_TARGET_MODULE`；在 `.gitignore` 中忽略 `eval_reports/`、`eval_dataset/` 与 `*.eval-run.json`；新增 [docs/11-eval-harness.md](./docs/11-eval-harness.md) 使用指南，并同步更新 `docs/02-architecture.md`（ADR-010）、`docs/09-operations.md`、`docs/10-roadmap.md` 与 `README.md`。
+
+### 升级
+
+- 本版本无数据库结构变更，已有 v0.5.0 数据库可直接启动使用。
+
 ## [v0.5.0]
 
 ### 新增
