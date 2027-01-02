@@ -169,6 +169,56 @@ export function getDocumentImportStatus(documentId) {
   return request(`${API_V1}/documents/${documentId}/import-status`)
 }
 
+/** @param {number} documentId */
+export function getDocumentCanonicalText(documentId) {
+  return request(`${API_V1}/documents/${documentId}/canonical-text`)
+}
+
+/** @param {number} documentId @param {'md' | 'txt'} [format] */
+export function getDocumentCanonicalTextDownloadUrl(documentId, format = 'md') {
+  return `${API_V1}/documents/${documentId}/canonical-text${toQuery({ download: 'true', format })}`
+}
+
+/** @param {number} documentId @param {'md' | 'txt'} [format] */
+export async function downloadDocumentCanonicalText(documentId, format = 'md') {
+  const url = getDocumentCanonicalTextDownloadUrl(documentId, format)
+  let response
+  try {
+    response = await fetch(url, { method: 'GET' })
+  } catch {
+    throw new ApiError('NETWORK_ERROR', '网络连接失败，请确认后端服务已启动', null, 0)
+  }
+  if (!response.ok) {
+    const body = await parseJsonBody(response)
+    throwFromErrorBody(body, response.status)
+  }
+  const blob = await response.blob()
+  const disposition = response.headers.get('content-disposition') || ''
+  let filename = `document_${documentId}.${format}`
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i)
+  if (utf8Match) {
+    try {
+      filename = decodeURIComponent(utf8Match[1].trim())
+    } catch {
+      filename = utf8Match[1].trim()
+    }
+  } else {
+    const asciiMatch = disposition.match(/filename="([^"]+)"/i)
+    if (asciiMatch) filename = asciiMatch[1]
+  }
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
 /** @param {string} jobId */
 export function getImportJob(jobId) {
   return request(`${API_V1}/import-jobs/${jobId}`)

@@ -5,7 +5,9 @@ import ImportProgress from '@/components/ImportProgress.vue'
 import { isImporting, useImportPolling } from '@/importPolling'
 import QuestionEditor from '@/components/QuestionEditor.vue'
 import {
+  downloadDocumentCanonicalText,
   formatApiErrorMessage,
+  getDocumentCanonicalText,
   listExtractionFailures,
   recoverExtractionFailure,
   retryExtractionFailures,
@@ -21,6 +23,14 @@ const RECOGNIZED_LABELS = {
   analysis: '解析',
   key_points: '采分点',
 }
+const CLEANING_SUMMARY_LABELS = [
+  ['removed_control_chars', '清理异常字符'],
+  ['stripped_header_footer_lines', '剔除页眉页脚/水印'],
+  ['stripped_page_number_lines', '剔除孤立页码'],
+  ['stitched_lines', '智能缝合断行'],
+  ['detached_answers_merged', '对齐分离答案'],
+  ['detached_answers_unmatched', '未匹配分离答案'],
+]
 const NO_EXCERPT = '历史记录未留存原文，无法重新识别；可手动订正或删除旧文档后重新上传。'
 
 const route = useRoute()
@@ -36,6 +46,13 @@ const saveError = ref('')
 const feedback = ref('')
 const retrying = ref(false)
 const retryError = ref('')
+const canonicalOpen = ref(false)
+const canonicalLoading = ref(false)
+const canonicalError = ref('')
+const canonicalData = ref(null)
+const exporting = ref(false)
+const exportError = ref('')
+const copied = ref(false)
 let loadSequence = 0
 
 const backLink = computed(() => ({
@@ -85,6 +102,52 @@ function openEditor(id) {
 function changePage(offset) {
   if (saving.value || retrying.value) return
   loadPage(offset)
+}
+
+async function openCanonicalPreview() {
+  const id = documentId.value
+  canonicalOpen.value = true
+  canonicalLoading.value = true
+  canonicalError.value = ''
+  copied.value = false
+  try {
+    const data = await getDocumentCanonicalText(id)
+    if (id !== documentId.value) return
+    canonicalData.value = data
+  } catch (error) {
+    if (id === documentId.value) canonicalError.value = formatApiErrorMessage(error)
+  } finally {
+    if (id === documentId.value) canonicalLoading.value = false
+  }
+}
+
+function closeCanonicalPreview() {
+  canonicalOpen.value = false
+  copied.value = false
+}
+
+async function copyCanonicalText() {
+  const text = canonicalData.value?.canonical_text
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copied.value = true
+  } catch {
+    canonicalError.value = '复制失败，请手动选中文本复制。'
+  }
+}
+
+async function exportCanonicalText() {
+  if (exporting.value) return
+  exporting.value = true
+  exportError.value = ''
+  try {
+    await downloadDocumentCanonicalText(documentId.value, 'md')
+  } catch (error) {
+    exportError.value = formatApiErrorMessage(error)
+  } finally {
+    exporting.value = false
+  }
 }
 
 async function recover(failure, question) {
@@ -146,6 +209,11 @@ watch(documentId, () => {
   editingId.value = null
   feedback.value = ''
   retryError.value = ''
+  canonicalOpen.value = false
+  canonicalData.value = null
+  canonicalError.value = ''
+  exportError.value = ''
+  copied.value = false
   loadPage(0)
 }, { immediate: true })
 </script>
@@ -154,8 +222,21 @@ watch(documentId, () => {
   <section class="document-view">
     <RouterLink :to="backLink">返回题库</RouterLink>
     <header v-if="page">
-      <h1>{{ page.document.filename }}</h1>
-      <p>导入时间 {{ new Date(page.document.created_at).toLocaleString('zh-CN', { hour12: false }) }}</p>
+      <div class="doc-title-row">
+        <div>
+          <h1>{{ page.document.filename }}</h1>
+          <p>导入时间 {{ new Date(page.document.created_at).toLocaleString('zh-CN', { hour12: false }) }}</p>
+        </div>
+        <div v-if="page.document.has_canonical_text" class="doc-canonical-actions">
+          <button type="button" :disabled="canonicalLoading" @click="openCanonicalPreview">
+            预览干净文本
+          </button>
+          <button type="button" :disabled="exporting" @click="exportCanonicalText">
+            {{ exporting ? '正在导出…' : '导出文本' }}
+          </button>
+        </div>
+      </div>
+      <p v-if="exportError" class="state state--error" role="alert">{{ exportError }}</p>
       <ImportProgress v-if="page.document.latest_import_job" :job="page.document.latest_import_job" :bank-id="page.document.bank_id" />
       <div class="counts" role="group" aria-label="文档统计与失败明细筛选">
         <div class="count-card">
@@ -193,6 +274,9 @@ watch(documentId, () => {
           <strong class="count-value">{{ page.document.unavailable_count }}</strong>
         </div>
       </div>
+      <p v-if="page.document.skipped_duplicate_count > 0" class="dedup-hint">
+        去重跳过 {{ page.document.skipped_duplicate_count }} 条
+      </p>
       <p v-if="page.document.unavailable_count" class="notice">
         有 {{ page.document.unavailable_count }} 条失败只保留了计数，缺少可供补录的历史明细。
       </p>
@@ -286,6 +370,48 @@ watch(documentId, () => {
         <button type="button" :disabled="loading || saving || retrying || skip + PAGE_SIZE >= page.total" @click="changePage(skip + PAGE_SIZE)">下一页</button>
       </nav>
     </template>
+
+    <div
+      v-if="canonicalOpen"
+      class="modal-backdrop"
+      role="presentation"
+      @click.self="closeCanonicalPreview"
+    >
+      <div class="canonical-modal" role="dialog" aria-modal="true" aria-labelledby="canonical-modal-title">
+        <header class="canonical-modal-header">
+          <h2 id="canonical-modal-title">标准干净文本预览</h2>
+          <div class="canonical-modal-actions">
+            <button
+              type="button"
+              :disabled="canonicalLoading || !canonicalData?.canonical_text"
+              @click="copyCanonicalText"
+            >{{ copied ? '已复制' : '一键复制' }}</button>
+            <button
+              type="button"
+              :disabled="exporting || !canonicalData?.has_canonical_text"
+              @click="exportCanonicalText"
+            >导出文本</button>
+            <button type="button" @click="closeCanonicalPreview">关闭</button>
+          </div>
+        </header>
+
+        <p v-if="canonicalLoading" class="state state--loading" role="status">正在加载标准干净文本…</p>
+        <p v-else-if="canonicalError" class="state state--error" role="alert">{{ canonicalError }}</p>
+        <p v-else-if="!canonicalData?.has_canonical_text" class="state state--empty">
+          该文档暂无可用的标准干净文本。
+        </p>
+        <template v-else>
+          <div v-if="canonicalData.cleaning_summary" class="cleaning-summary">
+            <span
+              v-for="[key, label] in CLEANING_SUMMARY_LABELS"
+              :key="key"
+              class="summary-chip"
+            >{{ label }}：{{ canonicalData.cleaning_summary[key] ?? 0 }}</span>
+          </div>
+          <pre class="canonical-text-body">{{ canonicalData.canonical_text }}</pre>
+        </template>
+      </div>
+    </div>
   </section>
 </template>
 
@@ -294,7 +420,9 @@ watch(documentId, () => {
 a { color: var(--qf-accent); }
 h1 { margin-bottom: 0.25rem; }
 header p, .muted { color: var(--qf-muted); }
-.counts { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 1rem 0; }
+.doc-title-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+.doc-canonical-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.counts { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 1rem 0 0.6rem; }
 .count-card {
   display: flex;
   flex-direction: column;
@@ -325,6 +453,7 @@ header p, .muted { color: var(--qf-muted); }
 .count-card--active .count-value {
   color: var(--qf-accent);
 }
+.dedup-hint { margin: 0 0 0.75rem; font-size: 0.88rem; color: var(--qf-muted); }
 dt { color: var(--qf-muted); }
 .empty-text { margin: 0; }
 .empty-action { margin-top: 0.65rem; }
@@ -343,4 +472,57 @@ summary { cursor: pointer; }
 .pagination { display: flex; gap: 0.7rem; align-items: center; justify-content: center; margin: 1rem 0; }
 button { font: inherit; background: var(--qf-surface); color: var(--qf-text); border: 1px solid var(--qf-border); padding: 0.35rem 0.65rem; border-radius: 6px; cursor: pointer; }
 button:disabled { opacity: 0.55; cursor: default; }
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  z-index: 1000;
+}
+.canonical-modal {
+  width: min(820px, 100%);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  background: var(--qf-surface);
+  border: 1px solid var(--qf-border);
+  border-radius: 10px;
+  padding: 1rem 1.2rem;
+}
+.canonical-modal-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.canonical-modal-header h2 { margin: 0; font-size: 1.1rem; }
+.canonical-modal-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.cleaning-summary { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.summary-chip {
+  font-size: 0.82rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: var(--qf-bg);
+  border: 1px solid var(--qf-border);
+  color: var(--qf-muted);
+}
+.canonical-text-body {
+  margin: 0;
+  padding: 0.85rem;
+  background: var(--qf-bg);
+  border: 1px solid var(--qf-border);
+  border-radius: 6px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  flex: 1;
+}
 </style>
