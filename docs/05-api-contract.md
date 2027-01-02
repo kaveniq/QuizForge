@@ -107,7 +107,7 @@ v0.2.0 列表每项另含 `bank_id`、`pending_count`（有明细且尚未补录
 
 ### GET `/api/v1/documents/{document_id}/extraction-failures`
 
-响应 `200` 为 `{ "document", "items", "total", "skip", "limit" }`。`document` 含文档列表字段；`items` 按失败 ID 升序分页，每项含 `id`、`reason`、`excerpt`、`source_excerpt`、`recognized`、`status`、`recovered_question_id`。`recognized` 含 `question_no`、`type`、`stem`、`options`、`answer`、`analysis`，不可用字段为 `null`。`source_excerpt` 与已补录题 ID 缺失时为 `null`。`status` 为 `pending` 或 `recovered`。文档不存在返回 `404 DOCUMENT_NOT_FOUND`。
+查询参数：`skip`、`limit`，以及可选 `status`（`pending` 或 `recovered`，缺省返回全部明细）。响应 `200` 为 `{ "document", "items", "total", "skip", "limit" }`。`document` 始终含完整文档级计数；`items` 与 `total` 按筛选条件与失败 ID 升序分页，每项含 `id`、`reason`、`excerpt`、`source_excerpt`、`recognized`、`status`、`recovered_question_id`。`recognized` 含 `question_no`、`type`、`stem`、`options`、`answer`、`analysis`，不可用字段为 `null`。`source_excerpt` 与已补录题 ID 缺失时为 `null`。`status` 为 `pending` 或 `recovered`。文档不存在返回 `404 DOCUMENT_NOT_FOUND`。
 
 ### POST `/api/v1/documents/{document_id}/extraction-failures/{failure_id}/recover`
 
@@ -227,7 +227,7 @@ v0.3.0 扩展：填空的 `user_answer` 为有序字符串数组，数量须等�
 
 ### GET `/health`
 
-响应 `200`：`{ "status": "ok", "version": "0.4.0", "db": "ok" }`
+响应 `200`：`{ "status": "ok", "version": "0.4.1", "db": "ok" }`
 
 ## 8. 实现约束
 
