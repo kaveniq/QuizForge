@@ -6,6 +6,7 @@ import {
   formatApiErrorMessage,
   listExtractionFailures,
   recoverExtractionFailure,
+  retryExtractionFailures,
 } from '@/api/client'
 
 const PAGE_SIZE = 20
@@ -16,7 +17,9 @@ const RECOGNIZED_LABELS = {
   options: '选项',
   answer: '答案',
   analysis: '解析',
+  key_points: '采分点',
 }
+const NO_EXCERPT = '历史记录未留存原文，无法重新识别；可手动订正或删除旧文档后重新上传。'
 
 const route = useRoute()
 const documentId = computed(() => Number(route.params.documentId))
@@ -28,6 +31,8 @@ const editingId = ref(null)
 const saving = ref(false)
 const saveError = ref('')
 const feedback = ref('')
+const retrying = ref(false)
+const retryError = ref('')
 let loadSequence = 0
 
 const backLink = computed(() => ({
@@ -58,12 +63,12 @@ function openEditor(id) {
 }
 
 function changePage(offset) {
-  if (saving.value) return
+  if (saving.value || retrying.value) return
   loadPage(offset)
 }
 
 async function recover(failure, question) {
-  if (saving.value) return
+  if (saving.value || retrying.value) return
   const id = documentId.value
   saving.value = true
   saveError.value = ''
@@ -81,6 +86,27 @@ async function recover(failure, question) {
   }
 }
 
+async function retry(failureId = null) {
+  if (retrying.value || saving.value) return
+  const id = documentId.value
+  retrying.value = true
+  retryError.value = ''
+  feedback.value = ''
+  try {
+    const result = await retryExtractionFailures(id, failureId)
+    if (id !== documentId.value) return
+    feedback.value = `识别成功 ${result.succeeded} 项，新增 ${result.created_questions} 题，失败 ${result.failed} 项，缺原文跳过 ${result.skipped_no_excerpt} 项，已补录跳过 ${result.skipped_resolved} 项。`
+    if (result.items.some((item) => item.failure_id === editingId.value && item.status === 'succeeded')) {
+      editingId.value = null
+    }
+    await loadPage(skip.value)
+  } catch (error) {
+    if (id === documentId.value) retryError.value = formatApiErrorMessage(error)
+  } finally {
+    retrying.value = false
+  }
+}
+
 function formatRecognized(value) {
   if (value == null) return '未识别'
   return typeof value === 'string' && value ? value : JSON.stringify(value, null, 2)
@@ -90,6 +116,7 @@ watch(documentId, () => {
   page.value = null
   editingId.value = null
   feedback.value = ''
+  retryError.value = ''
   loadPage(0)
 }, { immediate: true })
 </script>
@@ -110,6 +137,15 @@ watch(documentId, () => {
       <p v-if="page.document.unavailable_count" class="notice">
         有 {{ page.document.unavailable_count }} 条失败只保留了计数，缺少可供补录的历史明细。
       </p>
+      <button
+        type="button"
+        :disabled="saving || retrying || loading || !page.document.retryable_count"
+        @click="retry()"
+      >{{ retrying ? '正在重新识别…' : `重新识别全部失败项 (${page.document.retryable_count})` }}</button>
+      <p
+        v-if="!page.document.retryable_count && (page.document.pending_count || page.document.unavailable_count)"
+        class="notice"
+      >{{ NO_EXCERPT }}</p>
     </header>
 
     <p v-if="loadError" class="state state--error" role="alert">
@@ -118,6 +154,7 @@ watch(documentId, () => {
     </p>
     <p v-if="loading" class="state state--loading" role="status">正在读取失败明细…</p>
     <div v-if="feedback" class="banner banner--ok" role="status">{{ feedback }}</div>
+    <div v-if="retryError" class="state state--error" role="alert">{{ retryError }}</div>
 
     <template v-if="page">
       <h2>失败明细</h2>
@@ -129,7 +166,7 @@ watch(documentId, () => {
           <h3>{{ failure.reason }}</h3>
           <span>{{ failure.status === 'recovered' ? '已补录' : '待处理' }}</span>
         </div>
-        <p v-if="failure.source_excerpt" class="source">{{ failure.source_excerpt }}</p>
+        <p v-if="failure.source_excerpt?.trim()" class="source">{{ failure.source_excerpt }}</p>
         <p v-else-if="failure.excerpt" class="source">导入摘要 · {{ failure.excerpt }}</p>
         <p v-else class="muted">没有可定位的原文片段。</p>
         <details v-if="Object.values(failure.recognized).some((value) => value != null)">
@@ -143,26 +180,37 @@ watch(documentId, () => {
         </details>
         <p v-else class="muted">没有已识别的题目字段，可对照原题手动填写。</p>
 
+        <div v-if="failure.status !== 'recovered'" class="failure-actions">
+          <button
+            type="button" :disabled="saving || retrying || !failure.source_excerpt?.trim()"
+            @click="retry(failure.id)"
+          >重新识别</button>
+          <button
+            v-if="editingId !== failure.id" type="button" :disabled="saving || retrying"
+            @click="openEditor(failure.id)"
+          >人工订正</button>
+          <p v-if="!failure.source_excerpt?.trim()" class="muted">{{ NO_EXCERPT }}</p>
+        </div>
         <RouterLink
           v-if="failure.recovered_question_id != null"
           :to="{ name: 'quiz', query: { bank_id: page.document.bank_id, question_id: failure.recovered_question_id } }"
         >查看补录题目</RouterLink>
         <QuestionEditor
           v-else-if="editingId === failure.id"
+          :key="failure.id"
           :initial="failure.recognized"
-          :saving="saving"
+          :saving="saving || retrying"
           :error="saveError"
           submit-label="补录入库"
           @submit="recover(failure, $event)"
           @cancel="editingId = null"
         />
-        <button v-else type="button" :disabled="saving" @click="openEditor(failure.id)">订正</button>
       </article>
 
       <nav v-if="page.total > PAGE_SIZE" class="pagination" aria-label="失败明细分页">
-        <button type="button" :disabled="loading || saving || !skip" @click="changePage(skip - PAGE_SIZE)">上一页</button>
+        <button type="button" :disabled="loading || saving || retrying || !skip" @click="changePage(skip - PAGE_SIZE)">上一页</button>
         <span>第 {{ 1 + skip / PAGE_SIZE }} 页，共 {{ Math.ceil(page.total / PAGE_SIZE) }} 页</span>
-        <button type="button" :disabled="loading || saving || skip + PAGE_SIZE >= page.total" @click="changePage(skip + PAGE_SIZE)">下一页</button>
+        <button type="button" :disabled="loading || saving || retrying || skip + PAGE_SIZE >= page.total" @click="changePage(skip + PAGE_SIZE)">下一页</button>
       </nav>
     </template>
   </section>
@@ -182,6 +230,8 @@ dt { color: var(--qf-muted); }
 .failure-header { display: flex; gap: 0.8rem; align-items: start; justify-content: space-between; }
 .failure-header h3 { margin: 0; font-size: 1rem; }
 .failure-header span { white-space: nowrap; color: var(--qf-muted); font-size: 0.85rem; }
+.failure-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 0.5rem; }
+.failure-actions p { margin: 0; }
 .source { white-space: pre-wrap; background: var(--qf-bg); border-radius: 6px; padding: 0.6rem; }
 details { margin: 0.6rem 0; }
 summary { cursor: pointer; }

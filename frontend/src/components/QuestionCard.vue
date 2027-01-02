@@ -3,11 +3,17 @@ import { computed, ref, watch } from 'vue'
 import SingleChoice from './SingleChoice.vue'
 import MultiChoice from './MultiChoice.vue'
 import JudgeChoice from './JudgeChoice.vue'
+import FillBlank from './FillBlank.vue'
+import SubjectiveAnswer from './SubjectiveAnswer.vue'
+import { QUESTION_TYPE, QUESTION_TYPES } from '@/questionTypes'
 
 const TYPE_COMPONENTS = {
-  single: SingleChoice,
-  multiple: MultiChoice,
-  judge: JudgeChoice,
+  [QUESTION_TYPE.SINGLE]: SingleChoice,
+  [QUESTION_TYPE.MULTIPLE]: MultiChoice,
+  [QUESTION_TYPE.JUDGE]: JudgeChoice,
+  [QUESTION_TYPE.FILL_BLANK]: FillBlank,
+  [QUESTION_TYPE.TERM_DEFINITION]: SubjectiveAnswer,
+  [QUESTION_TYPE.SHORT_ANSWER]: SubjectiveAnswer,
 }
 
 const props = defineProps({
@@ -16,7 +22,7 @@ const props = defineProps({
     required: true,
   },
   modelValue: {
-    type: String,
+    type: [String, Array],
     default: '',
   },
   disabled: {
@@ -43,6 +49,8 @@ const emit = defineEmits([
   'submit',
   'edit',
   'flag-issue',
+  'self-eval',
+  'override',
 ])
 
 const analysisOpen = ref(false)
@@ -73,6 +81,8 @@ const displayNo = computed(() => {
 })
 
 const typeComponent = computed(() => TYPE_COMPONENTS[props.question.type] ?? null)
+const questionType = computed(() => QUESTION_TYPES[props.question.type])
+const ownsResult = computed(() => questionType.value?.fill || questionType.value?.subjective)
 
 const resultMode = computed(() => {
   if (!props.submitted || !props.result) return 'idle'
@@ -80,6 +90,15 @@ const resultMode = computed(() => {
 })
 
 const choiceProps = computed(() => {
+  if (ownsResult.value) {
+    return {
+      ...(questionType.value.fill ? { question: props.question } : {}),
+      modelValue: props.modelValue,
+      disabled: props.disabled || props.submitted,
+      busy: props.disabled,
+      result: props.result,
+    }
+  }
   const base = {
     modelValue: props.modelValue,
     disabled: props.disabled || props.submitted,
@@ -123,18 +142,20 @@ function toggleAnalysis() {
       原文未提供答案
     </p>
 
-    <div class="stem">{{ question.stem }}</div>
+    <div v-if="!questionType?.fill" class="stem">{{ question.stem }}</div>
 
     <component
       :is="typeComponent"
       v-if="typeComponent"
       v-bind="choiceProps"
       @update:modelValue="onAnswerChange"
+      @self-eval="emit('self-eval', $event)"
+      @override="emit('override', $event)"
     />
     <p v-else class="notice notice--error">不支持的题型：{{ question.type }}</p>
 
     <div
-      v-if="submitted && result"
+      v-if="submitted && result && !ownsResult"
       class="result-banner"
       :class="result.is_correct ? 'result-banner--ok' : 'result-banner--bad'"
     >

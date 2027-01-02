@@ -1,11 +1,6 @@
 <script setup>
 import { computed, reactive } from 'vue'
-
-const QUESTION_TYPES = {
-  single: { label: '单选题', usesOptions: true },
-  multiple: { label: '多选题', usesOptions: true },
-  judge: { label: '判断题', usesOptions: false },
-}
+import { BLANK_PLACEHOLDER, QUESTION_TYPES } from '@/questionTypes'
 const OPTION_KEYS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 const props = defineProps({
@@ -18,6 +13,7 @@ const emit = defineEmits(['submit', 'cancel'])
 
 const initial = props.initial ?? {}
 const text = (value) => typeof value === 'string' ? value : ''
+const lines = (value) => value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
 const draft = reactive({
   type: typeof initial.type === 'string' && Object.hasOwn(QUESTION_TYPES, initial.type)
     ? initial.type
@@ -27,9 +23,14 @@ const draft = reactive({
     ? initial.options.map((option) => ({ key: text(option?.key), text: text(option?.text) }))
     : [],
   answer: text(initial.answer),
+  blankAnswers: Array.isArray(initial.answer)
+    ? initial.answer.map((entry) => Array.isArray(entry) ? entry.join('\n') : text(entry))
+    : [],
   analysis: text(initial.analysis),
+  keyPoints: Array.isArray(initial.key_points) ? initial.key_points.join('\n') : '',
 })
-const usesOptions = computed(() => QUESTION_TYPES[draft.type]?.usesOptions ?? false)
+const questionType = computed(() => QUESTION_TYPES[draft.type])
+const blankCount = computed(() => draft.stem.split(BLANK_PLACEHOLDER).length - 1)
 
 function addOption() {
   const existing = draft.options.map((option) => option.key.trim().toUpperCase())
@@ -40,8 +41,16 @@ function addOption() {
 function submit() {
   if (props.saving) return
   emit('submit', {
-    ...draft,
-    options: usesOptions.value
+    type: draft.type,
+    stem: draft.stem,
+    analysis: draft.analysis,
+    answer: questionType.value?.fill
+      ? Array.from({ length: blankCount.value }, (_, index) => lines(draft.blankAnswers[index] ?? ''))
+      : draft.answer,
+    key_points: questionType.value?.subjective && draft.keyPoints.trim()
+      ? lines(draft.keyPoints)
+      : null,
+    options: questionType.value?.usesOptions
       ? draft.options.map(({ key, text }) => ({ key: key.trim().toUpperCase(), text: text.trim() }))
       : [],
   })
@@ -65,7 +74,7 @@ function submit() {
         <span>题干</span>
         <textarea v-model="draft.stem" rows="4" />
       </label>
-      <template v-if="usesOptions">
+      <template v-if="questionType?.usesOptions">
         <div class="options-heading">
           <span>选项</span>
           <button type="button" @click="addOption">添加选项</button>
@@ -76,7 +85,24 @@ function submit() {
           <button type="button" @click="draft.options.splice(index, 1)">删除</button>
         </div>
       </template>
-      <label>
+      <template v-if="questionType?.fill">
+        <span>题干每空使用 {{ BLANK_PLACEHOLDER }}，同一空的同义答案每行一项。</span>
+        <label v-for="number in blankCount" :key="number">
+          <span>第 {{ number }} 空的参考答案</span>
+          <textarea v-model="draft.blankAnswers[number - 1]" rows="2" required />
+        </label>
+      </template>
+      <template v-else-if="questionType?.subjective">
+        <label>
+          <span>参考答案</span>
+          <textarea v-model="draft.answer" rows="4" required />
+        </label>
+        <label>
+          <span>采分点（每行一项，可选）</span>
+          <textarea v-model="draft.keyPoints" rows="3" />
+        </label>
+      </template>
+      <label v-else>
         <span>答案</span>
         <input v-model="draft.answer" />
       </label>

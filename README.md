@@ -4,7 +4,7 @@
 - 📄 将教师下发的 `.docx` 题库抽取为结构化题库，支持作答判题、查看解析、标记异常与人工订正。
 - 🛠️ 按生产级工程标准交付，以 `AGENTS.md` 与 `docs/00`–`11` 文档体系作为唯一事实源。
 
-[![Version](https://img.shields.io/badge/Version-v0.2.0-1a7f37?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.3.0-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
 [![Changelog](https://img.shields.io/badge/Changelog-v0.2.0-0969da?style=flat-square)](./CHANGELOG.md)
@@ -13,9 +13,11 @@
 
 ### 🚀 核心功能与版本亮点
 
+v0.3.0 增加填空、名词解释与简答。刷题页按题型筛选并显示数量。填空逐空判题，主观题支持 AI 判题及降级自评，新增题型可以改判和撤销。文档失败明细支持重新识别有原文的单条记录或整份文档。
+
 | 模块 | 能力概述与当前状态 | 核心技术 |
 | :--- | :--- | :--- |
-| [**📚 题库与导入**](./docs/04-question-schema.md) | 按课程管理单层题库；上传 `.docx` 并基于文件哈希拦截重复导入，分块抽取单选、多选与判断题并执行 V1–V8 强校验。 | `python-docx` `OpenAI SDK` |
+| [**📚 题库与导入**](./docs/04-question-schema.md) | 按课程管理单层题库。上传 `.docx` 后分块抽取六种题型，使用文件哈希检查重复导入。 | `python-docx` `OpenAI SDK` |
 | [**🧩 失败明细与补录 *(v0.2.0)***](./CHANGELOG.md) | 展开题库查看导入时间与计数；点击文档名对照原文与识别字段人工订正并单条补录，追加至文档刷题顺序末尾。 | `Alembic` `SQLite` |
 | [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文档顺序出题并本地归一化判题，展示参考答案与解析；提供错题列表、异常标记清单与人工编辑订正。 | `FastAPI` `Vue 3` |
 
@@ -42,6 +44,22 @@
 ---
 
 ### 💻 本地运行
+
+Windows 完成后端初始配置和显式建库后，双击仓库根目录的 `start.bat` 即可启动。脚本按需安装前端依赖并构建，健康检查通过后打开浏览器。首次可在 PowerShell 中按顺序执行：
+
+```powershell
+Set-Location backend
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+.venv\Scripts\python.exe -m quizforge.init_db
+Set-Location ..
+.\start.bat
+```
+
+升级现有库前请先按下节备份。日常启动会检查库结构，旧库需要手动迁移。开发模式运行 `start.bat --dev` 或 `.\start.ps1 -Dev`。用 Ctrl+C 或关闭启动窗口结束服务。
+
+在 `backend/.env` 中可设置 `SUBJECTIVE_JUDGE_MODE=ai` 或 `self_eval`。新增的启动配置包括 `FRONTEND_DIST_DIR`（默认 `frontend/dist`）、`APP_HOST`（默认 `127.0.0.1`）、`APP_PORT`（默认 `8000`）和 `STARTUP_TIMEOUT_SECONDS`（默认 30 秒）。
 
 #### 1. 环境准备
 
@@ -73,6 +91,10 @@ npm run dev
 ---
 
 ### 🔄 版本升级
+
+#### 升级到 v0.3.0
+
+支持从标准 v0.1.0 或 v0.2.0 数据库原地升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `003` 保留原题、作答和失败摘要。没有留存原文的旧失败明细可以手动订正。启动脚本不会自动迁移。
 
 #### 从 v0.1.0 升级到 v0.2.0
 
@@ -124,4 +146,4 @@ v0.2.0 新增查看文档失败明细与单条订正补录：展开题库后点�
 
 ---
 
-<sub>✨ QuizForge v0.2.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
+<sub>✨ QuizForge v0.3.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>

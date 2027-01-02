@@ -2,6 +2,7 @@ import logging
 
 from sqlalchemy.orm import Session
 
+from quizforge.domain.answer_format import read_answer, store_answer
 from quizforge.domain.enums import QuestionType
 from quizforge.domain.schemas import Page, QuestionPatch, QuestionResponse
 from quizforge.domain.validators import resolve_review_status, validate_question_or_raise
@@ -65,8 +66,11 @@ class QuestionService:
                 if payload.options is None
                 else [option.model_dump() for option in payload.options]
             )
-            answer = question.answer if payload.answer is None else payload.answer
+            answer = read_answer(question.type, question.answer) if payload.answer is None else payload.answer
             analysis = question.analysis if payload.analysis is None else payload.analysis
+            key_points = (
+                payload.key_points if "key_points" in payload.model_fields_set else question.key_points
+            )
 
             try:
                 validate_question_or_raise(
@@ -76,6 +80,7 @@ class QuestionService:
                         "options": options,
                         "answer": answer,
                         "analysis": analysis,
+                        "key_points": key_points,
                     }
                 )
             except QuizForgeError as error:
@@ -94,8 +99,9 @@ class QuestionService:
             question.type = QuestionType(question_type)
             question.stem = stem
             question.options = options
-            question.answer = answer
+            question.answer = store_answer(answer)
             question.analysis = analysis
+            question.key_points = key_points
             question.review_status = resolve_review_status(answer, edited=True)
             question.updated_at = utc_now()
             self._questions.update(question)

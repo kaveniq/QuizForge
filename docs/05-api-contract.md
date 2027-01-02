@@ -122,6 +122,14 @@ v0.2.0 列表每项另含 `bank_id`、`pending_count`（有明细且尚未补录
 
 请求为订正后的 `type`、`stem`、`options`、`answer`、`analysis`。题号与原文由失败记录提供。响应 `200` 为 `{ "failure", "question" }`，返回已补录的明细与题目详情。已补录条目重试返回同一题，修改题目使用现有 PATCH。文档不存在、失败 ID 不存在或归属不符返回 `404 DOCUMENT_NOT_FOUND`。题型规则不满足时返回 `422 QUESTION_VALIDATION_FAILED`，不写入数据。
 
+v0.3.0 的失败明细文档摘要增加 `retryable_count`，为当前存在非空原文的未解决条目数。`recognized` 和人工订正请求增加可空 `key_points`，六种题型共享题目校验规则。
+
+### POST `/api/v1/documents/{document_id}/extraction-failures/retry`
+
+按 ID 顺序处理文档失败项。单条入口为 `POST /api/v1/documents/{document_id}/extraction-failures/{failure_id}/retry`。两个入口均无请求体，响应均为 `{total, processed, succeeded, created_questions, failed, skipped_no_excerpt, skipped_resolved, items}`。每项含 `failure_id`、`status`、`question_ids`、`reason`，状态取 `succeeded`、`failed`、`skipped_no_excerpt` 或 `skipped_resolved`。`processed = succeeded + failed`，`created_questions` 为本次新建题数。找不到文档或指定失败项返回 404。
+
+已解决和缺原文条目跳过模型调用。合法候选按文档内题型及归一化题干去重，按原顺序追加。至少新增一题即把失败项标为已解决。未生成可新增题目则保留待处理状态并更新原因。并发时写入前复查状态与去重键。模型服务错误计入单项失败并保留原文，批量继续处理后续条目。
+
 ### DELETE `/api/v1/documents/{document_id}`
 
 用途：删除失败或错误导入的文档（重传前清理），事务提交后同步清理磁盘上传文件。
@@ -171,6 +179,8 @@ v0.2.0 列表每项另含 `bank_id`、`pending_count`（有明细且尚未补录
 
 ### POST `/api/v1/answers`
 
+v0.3.0 扩展：填空的 `user_answer` 为有序字符串数组，数量须等于空位数。题目详情及作答响应统一以嵌套数组返回填空参考答案，错题响应也返回结构化填空答案。题目更新可提交 `key_points`。新增题型的作答响应附 `judge_mode`、`judge_status`、`judge_feedback`、`blank_results`、`key_points`、`matched_key_points` 和 `original_is_correct`。主观题进入待自评时 `is_correct` 为 null，提交自评后为布尔值。原三种题型仍接受字符串作答并返回二值结果。
+
 请求：`{ "question_id": 101, "user_answer": "A,C" }`
 - `user_answer` 允许空串，不允许 null。
 
@@ -189,10 +199,18 @@ v0.2.0 列表每项另含 `bank_id`、`pending_count`（有明细且尚未补录
 - 标准答案为空（原文缺答案）时：`is_correct` 恒为 `false`，`answer_missing` 为 `true`。
 - 判题规则见 `04-question-schema.md` 第 5 节。
 
+### PATCH `/api/v1/answers/{record_id}/self-eval`
+
+请求 `{"is_correct": true}` 或 `{"is_correct": false}`。待自评记录更新为 `graded`，已完成的自评重复提交同值返回相同结果。响应同作答端点。
+
+### PATCH `/api/v1/answers/{record_id}/override`
+
+请求 `{"is_correct": true}`、`{"is_correct": false}` 或 `{"revert": true}`。支持填空与两种主观题的已判记录，更新或还原当前结果与判题模式，首次改判前的结果持续保留至撤销。响应同作答端点。两种 PATCH 均以 `404 INVALID_INPUT` 表示记录不存在，非法操作为 `400 INVALID_INPUT`。
+
 ### GET `/api/v1/records/wrong`
 
 查询参数：`bank_id`（可选）、`skip`、`limit`。
-语义：每道题目取**最近一次**作答，筛选 `is_correct = false`，按最近作答时间倒序，同题只出现一次。
+语义：每道题目取**最近一次已判**作答，筛选 `is_correct = false`，按最近作答时间倒序，同题只出现一次。待自评记录不计入，历史记录的空判题状态视为已判。
 响应 `200`：`{ "items": [ { "question_id", "order_index", "question_no", "type", "stem", "user_answer", "correct_answer", "answered_at" } ], "total", "skip", "limit" }`。
 
 ## 6. 异常标记

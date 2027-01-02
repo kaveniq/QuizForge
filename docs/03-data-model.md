@@ -62,10 +62,11 @@ pending → failed
 | document_id | INTEGER | NOT NULL, FK→documents.id, CASCADE | |
 | order_index | INTEGER | NOT NULL | 文档内顺序，从 1 递增 |
 | question_no | VARCHAR(32) | NOT NULL, 默认 `''` | 原文题号，未识别为空串 |
-| type | VARCHAR(16) | NOT NULL | `single` / `multiple` / `judge` |
+| type | VARCHAR(16) | NOT NULL | 六种题型，见 `04-question-schema.md` |
 | stem | TEXT | NOT NULL | 题干，保留原始换行 |
 | options | JSON | NOT NULL, 默认 `[]` | 选项数组，结构见 `04-question-schema.md` |
-| answer | VARCHAR(64) | NOT NULL, 默认 `''` | 标准答案，格式见 `04-question-schema.md` |
+| answer | VARCHAR(64) | NOT NULL, 默认 `''` | SQLite 字符串列。填空存嵌套 JSON 数组字符串，主观题存参考答案全文 |
+| key_points | JSON | 可空 | 主观题可选采分点数组，历史题目为 NULL |
 | analysis | TEXT | NOT NULL, 默认 `''` | 解析，缺失为空串 |
 | review_status | VARCHAR(16) | NOT NULL, 默认 `unverified` | `unverified` / `corrected` |
 | source_excerpt | TEXT | NOT NULL, 默认 `''` | 该题在原文中的片段（用于详情页对照） |
@@ -84,8 +85,12 @@ pending → failed
 |---|---|---|---|
 | id | INTEGER | PK, 自增 | |
 | question_id | INTEGER | NOT NULL, FK→questions.id, CASCADE | |
-| user_answer | VARCHAR(64) | NOT NULL, 默认 `''` | 已归一化后的用户答案 |
-| is_correct | BOOLEAN | NOT NULL | |
+| user_answer | VARCHAR(64) | NOT NULL, 默认 `''` | 客观题规范化作答，填空存 JSON 字符串数组，主观题存作答文本 |
+| is_correct | BOOLEAN | 可空 | 仅待自评时为 NULL |
+| judge_mode | VARCHAR(16) | 可空 | `rule` / `ai` / `self_eval` / `manual_override`，历史 NULL 视为 `rule` |
+| judge_status | VARCHAR(17) | 可空 | `graded` / `pending_self_eval`，历史 NULL 视为 `graded` |
+| judge_feedback | TEXT | 可空 | AI 评语 |
+| judge_detail_json | JSON | 可空 | 逐空结果、命中采分点、改判前的结果和模式 |
 | answered_at | DATETIME | NOT NULL | |
 
 索引：`INDEX(question_id, answered_at)`（错题查询按题取最近一条）
@@ -118,6 +123,8 @@ pending → failed
 旧报告中有可用 `reason` 和 `excerpt` 的明细按文档及报告顺序迁移。摘要保留，原文及识别字段未知则留空。无明细条数为初次失败数减去可用明细数，最小为零。补录不改变文档首次导入状态与计数。
 
 ## 7. 数据一致性与事务规则
+
+v0.3.0 通过 Alembic `003` 添加可空字段、扩展题型约束并放宽 `is_correct` 的非空限制。保持历史题目、作答与失败项原值。失败项重识别成功保留首题外键及 `retry_question_ids`（可空 JSON 数组，记录本次补录的所有题目 ID）。未完成自评的记录不参与统计及每题最近一次已判作答的错题筛选。
 
 1. **文档导入事务**：插入 document → 插入所有校验通过的题目 → 更新 document 统计与状态，写库操作在一个事务内完成。
    - 抽取结果为 0 条合法题目（如全为不支持题型、或解析/校验全失败）属于**正常业务结果**：在事务内提交 `status = failed`、`question_count = 0` 与 `extraction_report`，并由接口返回 `422 EXTRACTION_FAILED`。

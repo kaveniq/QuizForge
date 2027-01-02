@@ -5,9 +5,12 @@ from typing import Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from quizforge.domain.enums import JudgeMode
+
 DEFAULT_DATA_DIR = Path("./data")
 DATABASE_FILENAME = "quizforge.db"
 DEFAULT_DATABASE_URL = f"sqlite:///./{DEFAULT_DATA_DIR.as_posix()}/{DATABASE_FILENAME}"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -26,6 +29,15 @@ class Settings(BaseSettings):
     max_upload_mb: int = Field(default=10, gt=0)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     cors_origins: str = "http://localhost:5173"
+    subjective_judge_mode: Literal[JudgeMode.AI, JudgeMode.SELF_EVAL] = JudgeMode.AI
+    frontend_dist_dir: Path = Path("frontend/dist")
+    app_host: str = "127.0.0.1"
+    app_port: int = Field(default=8000, ge=1, le=65535)
+    startup_timeout_seconds: float = Field(default=30, gt=0)
+
+    @property
+    def frontend_dist_path(self) -> Path:
+        return (PROJECT_ROOT / self.frontend_dist_dir).resolve()
 
     @field_validator("log_level", mode="before")
     @classmethod

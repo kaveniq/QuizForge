@@ -17,10 +17,11 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Mapped, mapped_column
 
-from quizforge.domain.enums import DocumentStatus, QuestionType, ReviewStatus
-from quizforge.persistence.database import Base
+from quizforge.domain.enums import DocumentStatus, JudgeMode, JudgeStatus, QuestionType, ReviewStatus
+from quizforge.persistence.database import Base, verify_database
 
 
 def utc_now() -> datetime:
@@ -103,6 +104,7 @@ class Question(Base):
         JSON, default=list, server_default=text("'[]'")
     )
     answer: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    key_points: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     analysis: Mapped[str] = mapped_column(Text, default="", server_default="")
     review_status: Mapped[ReviewStatus] = mapped_column(
         Enum(
@@ -137,6 +139,7 @@ class ExtractionFailureRecord(Base):
     recovered_question_id: Mapped[int | None] = mapped_column(
         ForeignKey("questions.id", ondelete="CASCADE"), unique=True,
     )
+    retry_question_ids: Mapped[list[int] | None] = mapped_column(JSON(none_as_null=True))
 
 
 class AnswerRecord(Base):
@@ -149,8 +152,12 @@ class AnswerRecord(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     question_id: Mapped[int] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"))
     user_answer: Mapped[str] = mapped_column(String(64), default="", server_default="")
-    is_correct: Mapped[bool] = mapped_column(Boolean)
+    is_correct: Mapped[bool | None] = mapped_column(Boolean)
     answered_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    judge_mode: Mapped[JudgeMode | None] = mapped_column(String(16))
+    judge_status: Mapped[JudgeStatus | None] = mapped_column(String(17))
+    judge_feedback: Mapped[str | None] = mapped_column(Text)
+    judge_detail_json: Mapped[dict[str, JsonValue] | None] = mapped_column(JSON(none_as_null=True))
 
 
 class IssueFlag(Base):
@@ -165,3 +172,9 @@ class IssueFlag(Base):
     question_id: Mapped[int] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"))
     note: Mapped[str] = mapped_column(String(200), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+def verify_application_schema(database_engine: Engine) -> None:
+    verify_database(database_engine, required_columns={
+        table.name: table.columns.keys() for table in Base.metadata.sorted_tables
+    })
