@@ -28,6 +28,7 @@
 | `EXTRACTION_RULE_FIRST` | 否 | true | 优先规则提取 |
 | `EXTRACTION_LLM_MAX_RETRIES` | 否 | 2 | 429、超时、瞬时上游错误的额外退避重试次数，至少 0 |
 | `DATABASE_URL` | 否 | `sqlite:///./data/quizforge.db` | 数据库连接 |
+| `DB_BUSY_TIMEOUT_MS` | 否 | `15000` | SQLite 锁等待超时毫秒数（文件型数据库同时启用 WAL 模式） |
 | `DATA_DIR` | 否 | `./data` | 数据根目录（含 uploads、backups、logs） |
 | `MAX_UPLOAD_MB` | 否 | `10` | 上传大小上限 |
 | `LOG_LEVEL` | 否 | `INFO` | 日志级别 |

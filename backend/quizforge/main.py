@@ -118,7 +118,11 @@ async def _handle_http_error(request: Request, error: HTTPException) -> JSONResp
 
 def create_app(settings: Settings | None = None, db_engine: Engine | None = None) -> FastAPI:
     if db_engine is None:
-        db_engine = engine if settings is None else create_database_engine(settings.database_url)
+        db_engine = (
+            engine
+            if settings is None
+            else create_database_engine(settings.database_url, busy_timeout_ms=settings.db_busy_timeout_ms)
+        )
     active_settings = settings if settings is not None else load_settings()
     active_engine = db_engine
 

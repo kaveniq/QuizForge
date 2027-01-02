@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     extract_chunk_chars: int = Field(default=6000, gt=0)
     extract_chunk_overlap: int = Field(default=200, ge=0)
     database_url: str = DEFAULT_DATABASE_URL
+    db_busy_timeout_ms: int = Field(default=15000, ge=0)
     data_dir: Path = DEFAULT_DATA_DIR
     max_upload_mb: int = Field(default=10, gt=0)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"

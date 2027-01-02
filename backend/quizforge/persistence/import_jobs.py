@@ -1,16 +1,76 @@
 from collections.abc import Iterable
+from dataclasses import dataclass
 from threading import Lock
 
+from pydantic import JsonValue
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from quizforge.domain.answer_format import store_answer
-from quizforge.domain.enums import DocumentStatus
+from quizforge.domain.enums import DocumentStatus, QuestionType, ReviewStatus
 from quizforge.domain.schemas import ImportJobSummary
 from quizforge.domain.validators import resolve_review_status
 from quizforge.errors import ErrorCode, QuizForgeError
+from quizforge.persistence.database import run_with_sqlite_retry
 from quizforge.persistence.models import Document, ExtractionFailureRecord, ImportJob, Question
 from quizforge.pipeline.contracts import ChunkResult
+
+
+@dataclass(frozen=True)
+class _PreparedQuestion:
+    question_no: str
+    type: QuestionType
+    stem: str
+    answer: str
+    options: list[dict[str, str]]
+    analysis: str
+    key_points: list[str] | None
+    review_status: ReviewStatus
+    source_excerpt: str
+    extraction_source: str
+    content_hash: str
+
+
+@dataclass(frozen=True)
+class _PreparedFailure:
+    reason: str
+    excerpt: str
+    source_excerpt: str
+    recognized: dict[str, JsonValue] | None
+
+
+def _prepare_chunk(result: ChunkResult) -> tuple[list[_PreparedQuestion], list[_PreparedFailure]]:
+    # Perform pure-Python deduplication and serialization outside the SQLite write lock.
+    seen_hashes: set[str] = set()
+    questions: list[_PreparedQuestion] = []
+    for item in result.questions:
+        if item.content_hash in seen_hashes:
+            continue
+        seen_hashes.add(item.content_hash)
+        q = item.candidate
+        questions.append(_PreparedQuestion(
+            question_no=q.question_no,
+            type=q.type,
+            stem=q.stem,
+            answer=store_answer(q.answer),
+            options=[opt.model_dump() for opt in q.options],
+            analysis=q.analysis,
+            key_points=q.key_points,
+            review_status=resolve_review_status(q.answer, edited=False),
+            source_excerpt=item.source_excerpt,
+            extraction_source=item.extraction_source,
+            content_hash=item.content_hash,
+        ))
+    failures = [
+        _PreparedFailure(
+            reason=failure.reason,
+            excerpt=failure.source_excerpt[:50],
+            source_excerpt=failure.source_excerpt,
+            recognized=failure.recognized.model_dump() if failure.recognized else None,
+        )
+        for failure in result.failures
+    ]
+    return questions, failures
 
 
 def latest_jobs(session: Session, document_ids: Iterable[int]) -> dict[int, ImportJobSummary]:
@@ -50,80 +110,99 @@ class SQLiteAssetSink:
         return job
 
     def progress(self, stage: str, total_chunks: int | None = None) -> None:
-        with self.factory.begin() as session:
-            job = self._locked(session)
-            job.stage, job.status = stage, "running"
-            if total_chunks is not None:
-                job.total_chunks = total_chunks
+        def _write() -> None:
+            with self.factory.begin() as session:
+                job = self._locked(session)
+                job.stage, job.status = stage, "running"
+                if total_chunks is not None:
+                    job.total_chunks = total_chunks
+
+        run_with_sqlite_retry(_write)
 
     def commit_chunk(self, result: ChunkResult) -> None:
+        prepared_questions, prepared_failures = _prepare_chunk(result)
         with self.chunk_lock:
             if result.index in self.counts:
                 return
-            with self.factory.begin() as session:
-                job = self._locked(session)
-                created = self._store(session, job, result)
+
+            def _write() -> int:
+                with self.factory.begin() as session:
+                    job = self._locked(session)
+                    return self._store(session, job, result.index, prepared_questions, prepared_failures)
+
+            created = run_with_sqlite_retry(_write)
             self.counts[result.index] = created
 
-    def _store(self, session: Session, job: ImportJob, result: ChunkResult) -> int:
+    def _store(
+        self,
+        session: Session,
+        job: ImportJob,
+        chunk_index: int,
+        questions: list[_PreparedQuestion],
+        failures: list[_PreparedFailure],
+    ) -> int:
         document = session.get_one(Document, job.document_id)
-        existing = set(session.scalars(select(Question.content_hash).where(
-            Question.document_id == document.id,
-            Question.content_hash.in_([item.content_hash for item in result.questions]),
-        )))
-        unique = []
-        for item in result.questions:
-            if item.content_hash not in existing:
-                existing.add(item.content_hash)
-                unique.append(item)
+        unique: list[_PreparedQuestion] = []
+        if questions:
+            existing = set(session.scalars(select(Question.content_hash).where(
+                Question.document_id == document.id,
+                Question.content_hash.in_([item.content_hash for item in questions]),
+            )))
+            unique = [item for item in questions if item.content_hash not in existing]
         # A later chunk may already be visible. Insert in source order while
         # keeping primary keys (and their answer/issue references) stable.
-        first = 1 + sum(n for i, n in self.counts.items() if i < result.index)
+        first = 1 + sum(n for i, n in self.counts.items() if i < chunk_index)
         if unique:
             suffix = update(Question).where(Question.document_id == document.id)
             session.execute(suffix.where(Question.order_index >= first)
                             .values(order_index=-Question.order_index, updated_at=Question.updated_at))
             session.execute(suffix.where(Question.order_index < 0)
                             .values(order_index=len(unique) - Question.order_index, updated_at=Question.updated_at))
-        for position, item in enumerate(unique, first):
-            q = item.candidate
-            session.add(Question(
-                document_id=document.id, import_job_id=job.job_id, order_index=position,
-                question_no=q.question_no, type=q.type, stem=q.stem, answer=store_answer(q.answer),
-                options=[opt.model_dump() for opt in q.options], analysis=q.analysis, key_points=q.key_points,
-                review_status=resolve_review_status(q.answer, edited=False), source_excerpt=item.source_excerpt,
-                extraction_source=item.extraction_source, content_hash=item.content_hash,
-            ))
-        report = list(document.extraction_report or [])
-        for failure in result.failures:
-            excerpt = failure.source_excerpt[:50]
-            report.append({"reason": failure.reason, "excerpt": excerpt})
-            session.add(ExtractionFailureRecord(
-                document_id=document.id, reason=failure.reason, excerpt=excerpt,
-                source_excerpt=failure.source_excerpt,
-                recognized=failure.recognized.model_dump() if failure.recognized else None,
-            ))
-        document.extraction_report = report
+            session.add_all(
+                Question(
+                    document_id=document.id, import_job_id=job.job_id, order_index=position,
+                    question_no=item.question_no, type=item.type, stem=item.stem, answer=item.answer,
+                    options=item.options, analysis=item.analysis, key_points=item.key_points,
+                    review_status=item.review_status, source_excerpt=item.source_excerpt,
+                    extraction_source=item.extraction_source, content_hash=item.content_hash,
+                )
+                for position, item in enumerate(unique, first)
+            )
+        if failures:
+            report = list(document.extraction_report or [])
+            report.extend({"reason": failure.reason, "excerpt": failure.excerpt} for failure in failures)
+            document.extraction_report = report
+            session.add_all(
+                ExtractionFailureRecord(
+                    document_id=document.id, reason=failure.reason, excerpt=failure.excerpt,
+                    source_excerpt=failure.source_excerpt, recognized=failure.recognized,
+                )
+                for failure in failures
+            )
         job.rule_extracted_count += sum(item.extraction_source == "rule" for item in unique)
         job.llm_extracted_count += sum(item.extraction_source == "llm" for item in unique)
         job.created_questions_count += len(unique)
-        job.failed_items_count += len(result.failures)
+        job.failed_items_count += len(failures)
         job.completed_chunks += 1
         job.stage = "validate" if job.completed_chunks == job.total_chunks else "extract"
         document.question_count, document.failed_count = job.created_questions_count, job.failed_items_count
         return len(unique)
 
     def finish(self, message: str | None = None) -> bool:
-        with self.factory.begin() as session:
-            job = self._locked(session)
-            document = session.get_one(Document, job.document_id)
-            if job.created_questions_count == 0:
-                status = DocumentStatus.FAILED
-                message = message or "未抽取到有效题目"
-            elif message or job.failed_items_count:
-                status = DocumentStatus.PARTIAL
-            else:
-                status = DocumentStatus.SUCCESS
-            job.stage, job.status, job.error_message = "finished", status.value, message
-            document.status, document.error_message = status, message
-            return bool(job.created_questions_count)
+        def _write() -> bool:
+            with self.factory.begin() as session:
+                job = self._locked(session)
+                document = session.get_one(Document, job.document_id)
+                final_message = message
+                if job.created_questions_count == 0:
+                    status = DocumentStatus.FAILED
+                    final_message = final_message or "未抽取到有效题目"
+                elif final_message or job.failed_items_count:
+                    status = DocumentStatus.PARTIAL
+                else:
+                    status = DocumentStatus.SUCCESS
+                job.stage, job.status, job.error_message = "finished", status.value, final_message
+                document.status, document.error_message = status, final_message
+                return bool(job.created_questions_count)
+
+        return run_with_sqlite_retry(_write)

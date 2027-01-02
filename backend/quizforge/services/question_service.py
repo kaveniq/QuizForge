@@ -7,6 +7,7 @@ from quizforge.domain.enums import QuestionType
 from quizforge.domain.schemas import AssetPage, Page, QuestionPatch, QuestionResponse
 from quizforge.domain.validators import resolve_review_status, validate_question_or_raise
 from quizforge.errors import ErrorCode, QuizForgeError
+from quizforge.persistence.database import run_with_sqlite_retry
 from quizforge.persistence.models import utc_now
 from quizforge.persistence.repositories import QuestionRepository
 
@@ -64,8 +65,8 @@ class QuestionService:
     def update_question(
         self, question_id: int, payload: QuestionUpdateRequest
     ) -> QuestionDetailResponse:
-        try:
-            question = self._questions.get(question_id)
+        def _write() -> QuestionDetailResponse:
+            question = self._questions.lock_for_submission(question_id)
             if question is None:
                 raise _question_not_found(question_id)
 
@@ -118,6 +119,9 @@ class QuestionService:
             detail = self._get_detail(question_id)
             self._session.commit()
             return detail
+
+        try:
+            return run_with_sqlite_retry(_write, session=self._session)
         except Exception:
             self._session.rollback()
             raise
