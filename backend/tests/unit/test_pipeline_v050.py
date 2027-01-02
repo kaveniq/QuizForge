@@ -42,6 +42,46 @@ def test_inline_answer_heading_backfills_by_question_number() -> None:
     assert output.report.detached_answers_merged == 2
 
 
+def test_inline_first_key_entry_with_continuation_backfills_both_questions() -> None:
+    text = "1. 选红色？\nA. 红\nB. 蓝\n2. 选蓝色？\nA. 红\nB. 蓝\n参考答案：1.A\n2.B"
+    result = normalize_document(text)
+    assert [fragment.text for fragment in result.fragments] == [
+        "1. 选红色？\nA. 红\nB. 蓝\n答案：A", "2. 选蓝色？\nA. 红\nB. 蓝\n答案：B",
+    ]
+    assert result.report.detached_answers_merged == 2
+
+
+def test_enumerated_subjective_answer_preserves_following_question() -> None:
+    first = "1. 请列出两个步骤。\n答案：1. 开机 2. 登录"
+    second = "2. 天空是蓝色。\n答案：对"
+    result = normalize_document(f"{first}\n{second}")
+    assert [fragment.text for fragment in result.fragments] == [first, second]
+    assert result.report.detached_answers_merged == 0
+
+
+def test_repeated_numeric_option_continuations_are_not_watermarks() -> None:
+    questions = [f"{i}. 请选择{i}？\nA.\n4\nB.\n{i + 10}\n答案：B" for i in range(1, 4)]
+    result = normalize_document("\n".join(questions))
+    assert [fragment.text for fragment in result.fragments] == [
+        question.replace("A.\n", "A. ").replace("B.\n", "B. ") for question in questions
+    ]
+    assert result.report.stripped_header_footer_lines == 0
+
+
+def test_fraction_option_continuations_are_not_page_numbers() -> None:
+    raw = "1. 哪个是半数？\nA.\n1/2\nB.\n1/3\n答案：A"
+    result = normalize_document(raw)
+    assert result.canonical_text == "1. 哪个是半数？\nA. 1/2\nB. 1/3\n答案：A"
+    assert result.report.stripped_page_number_lines == 0
+
+
+def test_range_key_covers_more_than_two_hundred_questions() -> None:
+    questions = [f"{i}. 判断第{i}项陈述。\nA. 是\nB. 否" for i in range(1, 204)]
+    result = normalize_document("\n".join([*questions, "参考答案：1-203 " + "A" * 203]))
+    assert [fragment.text for fragment in result.fragments] == [q + "\n答案：A" for q in questions]
+    assert result.report.detached_answers_merged == len(questions)
+
+
 def test_repeated_section_titles_and_short_options_survive_header_filter() -> None:
     lines = ["判断题", "A. 是", "B. 否", "水印", "系内资料"]
     context = CleaningChain().run("\n".join(lines * 3))
