@@ -2,13 +2,12 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, File, Form, Query, UploadFile, status
-from starlette.concurrency import run_in_threadpool
+from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, UploadFile, status
 
 from quizforge.api.deps import DbDependency, SettingsDependency
 from quizforge.domain.schemas import (
     DocumentDeleteResponse,
-    DocumentImportResponse,
+    ImportAccepted, ImportJobSummary,
     ExtractionFailurePage,
     ExtractionRetryResponse,
     QuestionRecoveryResponse,
@@ -26,14 +25,24 @@ def get_extraction_service(db: DbDependency, settings: SettingsDependency) -> Ex
 ExtractionServiceDependency = Annotated[ExtractionService, Depends(get_extraction_service)]
 
 
-@router.post("/documents", status_code=status.HTTP_201_CREATED, response_model=DocumentImportResponse)
+@router.post("/documents", status_code=status.HTTP_202_ACCEPTED, response_model=ImportAccepted)
 async def import_document(
-    service: ExtractionServiceDependency,
+    request: Request, settings: SettingsDependency, service: ExtractionServiceDependency,
     bank_id: int = Form(...),
     file: UploadFile = File(...),
-) -> DocumentImportResponse:
-    content = await file.read()
-    return await run_in_threadpool(service.import_document, bank_id, file.filename or "", content)
+) -> ImportAccepted:
+    content = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
+    return await service.enqueue(request.app.state.import_manager, bank_id, file.filename or "", content)
+
+
+@router.get("/documents/{document_id}/import-status", response_model=ImportJobSummary)
+def document_status(document_id: int, service: ExtractionServiceDependency) -> ImportJobSummary:
+    return service.import_status(document_id=document_id)
+
+
+@router.get("/import-jobs/{job_id}", response_model=ImportJobSummary)
+def job_status(job_id: str, service: ExtractionServiceDependency) -> ImportJobSummary:
+    return service.import_status(job_id=job_id)
 
 
 @router.get("/banks/{bank_id}/documents", response_model=DocumentListResponse)

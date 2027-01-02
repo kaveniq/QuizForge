@@ -18,7 +18,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import Scope
 
 from quizforge import __version__
-from quizforge.api import answers, banks, documents, issues, questions, records
+from quizforge.api import answers, assets, banks, documents, issues, questions, records
 from quizforge.config import Settings, load_settings
 from quizforge.domain.schemas import ErrorInfo, ErrorResponse, HealthResponse
 from quizforge.errors import ErrorCode, QuizForgeError
@@ -30,6 +30,7 @@ from quizforge.persistence.database import (
     verify_database,
 )
 from quizforge.persistence.models import verify_application_schema
+from quizforge.services.import_manager import ImportManager
 
 logger = logging.getLogger(__name__)
 package_logger = logging.getLogger("quizforge")
@@ -136,7 +137,13 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
                 logger.warning(
                     "未配置模型密钥", extra={"fields": {"code": ErrorCode.LLM_UPSTREAM_ERROR.value}}
                 )
-            yield
+            manager = ImportManager(active_settings, application.state.session_factory)
+            application.state.import_manager = manager
+            manager.restore()
+            try:
+                yield
+            finally:
+                await manager.close()
         finally:
             package_logger.removeHandler(handler)
             handler.close()
@@ -190,6 +197,7 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
     application.include_router(banks.router)
     application.include_router(documents.router)
     application.include_router(questions.router)
+    application.include_router(assets.router)
     application.include_router(answers.router)
     application.include_router(records.router)
     application.include_router(issues.router)

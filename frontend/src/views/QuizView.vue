@@ -30,6 +30,7 @@ const questionsLoading = ref(false)
 const questionsError = ref('')
 const questionStubs = ref([])
 const loadedBankId = ref(null)
+const loadedDocumentId = ref(null)
 const selectedType = ref('')
 const visibleQuestions = computed(() => selectedType.value
   ? questionStubs.value.filter((question) => question.type === selectedType.value)
@@ -124,6 +125,7 @@ async function loadAllQuestionStubs(bankId, targetQuestionId = null) {
   userAnswer.value = ''
   answerStateById.value = {}
 
+  const documentId = route.query.document_id || null
   const pageSize = 100
   let skip = 0
   const all = /** @type {typeof questionStubs.value} */ ([])
@@ -132,13 +134,14 @@ async function loadAllQuestionStubs(bankId, targetQuestionId = null) {
       const data = /** @type {{
         items: typeof questionStubs.value
         total: number
-      }} */ (await listQuestions({ bank_id: bankId, skip, limit: pageSize }))
+      }} */ (await listQuestions({ bank_id: bankId, document_id: documentId, skip, limit: pageSize }))
       const items = data.items || []
       all.push(...items)
       if (items.length < pageSize || all.length >= (data.total ?? all.length)) break
       skip += pageSize
     }
     questionStubs.value = all
+    loadedDocumentId.value = documentId
     loadedBankId.value = bankId
     if (!all.length) return
     if (targetQuestionId != null) {
@@ -158,10 +161,14 @@ async function loadAllQuestionStubs(bankId, targetQuestionId = null) {
  * @param {number} bankId
  * @param {number} questionId
  */
-async function replaceQuizRoute(bankId, questionId) {
+async function replaceQuizRoute(bankId, questionId, keepDocument = true) {
   const target = {
     name: 'quiz',
-    query: { bank_id: String(bankId), question_id: String(questionId) },
+    query: {
+      ...(keepDocument && route.query.document_id ? { document_id: String(route.query.document_id) } : {}),
+      bank_id: String(bankId),
+      question_id: String(questionId),
+    },
   }
   // Ignore the watcher only for this replacement's destination.
   replacingRoute = router.resolve(target).fullPath
@@ -207,7 +214,7 @@ async function syncFromRoute() {
       }
 
       selectedBankId.value = bid
-      if (loadedBankId.value === bid && questionStubs.value.length > 0 && !questionsLoading.value) {
+      if (loadedDocumentId.value === (route.query.document_id || null) && loadedBankId.value === bid && questionStubs.value.length > 0 && !questionsLoading.value) {
         if (
           questionStubs.value.some((q) => q.id === qid)
           && !visibleQuestions.value.some((q) => q.id === qid)
@@ -231,7 +238,7 @@ async function syncFromRoute() {
         const resolved = await fetchBankForQuestion()
         if (resolved == null || pendingSync) return
         if (resolved !== bid) {
-          await replaceQuizRoute(resolved, qid)
+          await replaceQuizRoute(resolved, qid, false)
           if (pendingSync) return
           selectedBankId.value = resolved
           await loadAllQuestionStubs(resolved, qid)

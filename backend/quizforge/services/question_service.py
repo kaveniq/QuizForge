@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from quizforge.domain.answer_format import read_answer, store_answer
 from quizforge.domain.enums import QuestionType
-from quizforge.domain.schemas import Page, QuestionPatch, QuestionResponse
+from quizforge.domain.schemas import AssetPage, Page, QuestionPatch, QuestionResponse
 from quizforge.domain.validators import resolve_review_status, validate_question_or_raise
 from quizforge.errors import ErrorCode, QuizForgeError
 from quizforge.persistence.models import utc_now
@@ -27,6 +27,16 @@ class QuestionService:
     def __init__(self, session: Session) -> None:
         self._session = session
         self._questions = QuestionRepository(session)
+
+    def list_assets(self, bank_id: int | None, document_id: int | None, question_type: QuestionType | None,
+                    extraction_source: str | None, keyword: str | None, wrong_only: bool,
+                    offset: int, limit: int) -> AssetPage:
+        try:
+            return self._questions.assets(bank_id, document_id, question_type, extraction_source,
+                                         keyword, wrong_only, offset, limit)
+        except Exception:
+            self._session.rollback()
+            raise
 
     def list_questions(
         self,

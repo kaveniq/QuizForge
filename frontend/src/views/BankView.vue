@@ -1,5 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import ImportProgress from '@/components/ImportProgress.vue'
+import { isImporting, useImportPolling } from '@/importPolling'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ApiError,
@@ -45,7 +47,7 @@ const uploadBankId = ref(null)
 const uploadFile = ref(null)
 const uploadInput = ref(null)
 const uploading = ref(false)
-const uploadResult = ref(null)
+const documentRequests = new Map()
 
 const BANK_NAME_MAX = 50
 const DOC_MAX_BYTES = 10 * 1024 * 1024
@@ -130,28 +132,35 @@ async function loadBanks() {
 async function toggleDocuments(bankId) {
   if (expandedBankId.value === bankId) {
     expandedBankId.value = null
+    sessionStorage.removeItem('quizforge.expandedBank')
+    await router.replace({query: { ...route.query, bank_id: undefined }})
     return
   }
+  sessionStorage.setItem('quizforge.expandedBank', String(bankId))
   expandedBankId.value = bankId
   await refreshDocuments(bankId, documentPages.value[bankId]?.skip ?? 0)
 }
 
-async function refreshDocuments(bankId, skip = 0) {
-  documentsLoading.value = { ...documentsLoading.value, [bankId]: true }
+async function refreshDocuments(bankId, skip = 0, quiet = false) {
+  const requestId = (documentRequests.get(bankId) ?? 0) + 1
+  documentRequests.set(bankId, requestId)
+  if (!quiet) documentsLoading.value = { ...documentsLoading.value, [bankId]: true }
   documentsError.value = { ...documentsError.value, [bankId]: '' }
   try {
     const data = /** @type {{ items: unknown[], total: number }} */ (
       await listDocuments(bankId, { skip, limit: DOCUMENT_PAGE_SIZE })
     )
+    if (documentRequests.get(bankId) !== requestId) return
     documentsByBank.value = { ...documentsByBank.value, [bankId]: data.items || [] }
     documentPages.value = { ...documentPages.value, [bankId]: { skip, total: data.total } }
   } catch (e) {
+    if (documentRequests.get(bankId) !== requestId) return
     documentsError.value = {
       ...documentsError.value,
       [bankId]: formatApiErrorMessage(e),
     }
   } finally {
-    documentsLoading.value = { ...documentsLoading.value, [bankId]: false }
+    if (documentRequests.get(bankId) === requestId) documentsLoading.value = { ...documentsLoading.value, [bankId]: false }
   }
 }
 
@@ -261,7 +270,6 @@ async function onDeleteBank() {
 function onFileChange(ev) {
   const input = /** @type {HTMLInputElement} */ (ev.target)
   uploadFile.value = input.files?.[0] ?? null
-  uploadResult.value = null
   clearBanners()
 }
 
@@ -275,7 +283,6 @@ function validateUploadFile(file) {
 
 async function onUpload() {
   clearBanners()
-  uploadResult.value = null
   if (uploadBankId.value == null) {
     actionError.value = '请先选择题库'
     return
@@ -287,29 +294,32 @@ async function onUpload() {
   }
   uploading.value = true
   try {
-    const res = /** @type {{
-      document: Record<string, unknown>
-      preview: unknown[]
-      report: Array<{ reason: string, excerpt?: string }>
-    }} */ (await uploadDocument(uploadBankId.value, /** @type {File} */ (uploadFile.value)))
-    uploadResult.value = res
+    const bankId = uploadBankId.value
+    await uploadDocument(bankId, uploadFile.value)
+    uploading.value = false
+    actionSuccess.value = '文档已受理，可在下方查看导入进度。'
+    uploadFile.value = null
+    if (uploadInput.value) uploadInput.value.value = ''
+    expandedBankId.value = bankId
+    sessionStorage.setItem('quizforge.expandedBank', String(bankId))
+    await router.replace({ query: { ...route.query, bank_id: bankId } })
+    await refreshDocuments(bankId)
+    await loadBanks()
   } catch (e) {
     actionError.value = describeUploadError(e)
-    if (e instanceof ApiError && e.code === 'EXTRACTION_FAILED') {
-      await refreshDocuments(uploadBankId.value)
-      await loadBanks()
-    }
   } finally {
     uploading.value = false
-    if (uploadResult.value) {
-      actionSuccess.value = `导入完成：状态 ${statusLabel(String(uploadResult.value.document?.status))}，成功 ${uploadResult.value.document?.question_count ?? 0} 题，失败 ${uploadResult.value.document?.failed_count ?? 0} 条。`
-      uploadFile.value = null
-      if (uploadInput.value) uploadInput.value.value = ''
-      await refreshDocuments(uploadBankId.value)
-      await loadBanks()
-    }
   }
 }
+
+useImportPolling(() => {
+  const id = expandedBankId.value
+  return documentsByBank.value[id]?.some(doc => isImporting(doc.latest_import_job)) && id
+}, async id => {
+  if (documentsLoading.value[id]) return
+  await refreshDocuments(id, documentPages.value[id]?.skip ?? 0, true)
+  if (!documentsByBank.value[id]?.some(doc => isImporting(doc.latest_import_job))) await loadBanks()
+})
 
 async function onDeleteDocument(doc) {
   if (!expandedBankId.value) return
@@ -339,7 +349,7 @@ const deleteConfirmText = computed(() => {
 
 onMounted(async () => {
   await loadBanks()
-  const bankId = Number(route.query.bank_id)
+  const bankId = Number(route.query.bank_id ?? sessionStorage.getItem('quizforge.expandedBank'))
   if (banks.value.some((bank) => bank.id === bankId) && expandedBankId.value == null) {
     await toggleDocuments(bankId)
   }
@@ -404,36 +414,10 @@ onMounted(async () => {
           :disabled="uploading || !banks.length"
           @click="onUpload"
         >
-          {{ uploading ? '导入中…' : '开始导入' }}
+          {{ uploading ? '上传中…' : '开始导入' }}
         </button>
       </div>
 
-      <div v-if="uploadResult" class="upload-result">
-        <h3>导入结果</h3>
-        <ul class="meta-list">
-          <li>状态：{{ statusLabel(String(uploadResult.document?.status)) }}</li>
-          <li>成功题数：{{ uploadResult.document?.question_count }}</li>
-          <li>失败条目：{{ uploadResult.document?.failed_count }}</li>
-        </ul>
-        <div v-if="uploadResult.report?.length" class="report">
-          <p class="report-title">失败/跳过明细</p>
-          <ul>
-            <li v-for="(row, i) in uploadResult.report" :key="i">
-              {{ row.reason }}
-              <span v-if="row.excerpt" class="excerpt">{{ row.excerpt }}</span>
-            </li>
-          </ul>
-        </div>
-        <div v-if="uploadResult.preview?.length" class="preview">
-          <p class="report-title">题目预览（前 {{ uploadResult.preview.length }} 条）</p>
-          <ul>
-            <li v-for="q in uploadResult.preview" :key="q.id">
-              #{{ q.question_no || q.order_index }} · {{ q.type }} ·
-              {{ String(q.stem).slice(0, 48) }}{{ String(q.stem).length > 48 ? '…' : '' }}
-            </li>
-          </ul>
-        </div>
-      </div>
     </section>
 
     <section class="panel">
@@ -515,7 +499,8 @@ onMounted(async () => {
                         </RouterLink>
                       </td>
                       <td>
-                        <span class="tag" :class="'tag--' + doc.status">
+                        <ImportProgress v-if="doc.latest_import_job" :job="doc.latest_import_job" :bank-id="bank.id" />
+                        <span v-else class="tag" :class="'tag--' + doc.status">
                           {{ statusLabel(doc.status) }}
                         </span>
                       </td>
@@ -705,34 +690,6 @@ onMounted(async () => {
   background: var(--qf-danger);
   color: #fff;
   border-color: var(--qf-danger);
-}
-
-.upload-result {
-  margin-top: 1rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--qf-border);
-  font-size: 0.9rem;
-}
-
-.upload-result h3 {
-  margin: 0 0 0.5rem;
-  font-size: 0.95rem;
-}
-
-.meta-list {
-  margin: 0 0 0.5rem;
-  padding-left: 1.2rem;
-}
-
-.report-title {
-  margin: 0.5rem 0 0.25rem;
-  font-weight: 600;
-}
-
-.excerpt {
-  display: block;
-  color: var(--qf-muted);
-  font-size: 0.85rem;
 }
 
 .bank-list {

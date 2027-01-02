@@ -99,7 +99,35 @@ class DocumentResponse(DocumentSummary):
     bank_id: int
 
 
+ExtractionSource = Literal["rule", "llm", "manual"]
+
+
+class ImportAccepted(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    job_id: str
+    document_id: int
+    status: Literal["queued"]
+
+
+class ImportJobSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    job_id: str
+    document_id: int
+    status: Literal["queued", "running", "success", "partial", "failed"]
+    stage: str
+    total_chunks: int
+    completed_chunks: int
+    rule_extracted_count: int
+    llm_extracted_count: int
+    created_questions_count: int
+    failed_items_count: int
+    error_message: str | None
+
+
 class DocumentRecoverySummary(DocumentResponse):
+    latest_import_job: ImportJobSummary | None = None
     pending_count: int
     recovered_count: int
     unavailable_count: int
@@ -219,6 +247,19 @@ class QuestionResponse(QuestionPreview):
         if info.mode == "json" and self.type not in SUBJECTIVE_TYPES:
             result.pop("key_points", None)
         return result
+
+
+class QuestionAsset(QuestionResponse):
+    extraction_source: ExtractionSource | None
+    content_hash: str | None
+    import_job_id: str | None
+
+
+class AssetPage(BaseModel):
+    items: list[QuestionAsset]
+    total: int
+    offset: int
+    limit: int
 
 
 class QuestionRecoverySubmission(RootModel[object]):
