@@ -25,6 +25,7 @@ from quizforge.persistence.models import Document
 from quizforge.services.bank_service import BankService
 from quizforge.services.extraction_service import ExtractionService
 from tests.conftest import FakeLLMClient, create_test_app
+from tests.helpers import make_docx, wait_job
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -113,7 +114,8 @@ def test_upload_duplicate_docx_returns_409(
         data={"bank_id": bank_id},
         files={"file": (filename, content, mime)},
     )
-    assert first.status_code == 201
+    assert first.status_code == 202
+    assert wait_job(documents_client, first.json()["job_id"])["status"] in {"success", "partial"}
 
     again = documents_client.post(
         "/api/v1/documents",
@@ -160,12 +162,20 @@ def test_upload_success_returns_201_preview_and_report(
         files={"file": (filename, content, mime)},
     )
 
-    assert response.status_code == 201
+    # v0.4.0: the request only accepts the import; results come from the job endpoints.
+    assert response.status_code == 202
     body = response.json()
-    assert set(body) == {"document", "preview", "report"}
-    assert body["document"]["status"] in {DocumentStatus.PARTIAL.value, DocumentStatus.SUCCESS.value}
-    assert len(body["preview"]) <= 10
-    assert isinstance(body["report"], list)
+    assert set(body) == {"document_id", "job_id", "status"}
+    assert body["status"] == "queued"
+    job = wait_job(documents_client, body["job_id"])
+    assert job["status"] in {DocumentStatus.PARTIAL.value, DocumentStatus.SUCCESS.value}
+    assert job["created_questions_count"] >= 3
+    assert job["document_id"] == body["document_id"]
+    db_session.expire_all()
+    document = db_session.get(Document, body["document_id"])
+    assert document is not None
+    assert document.status.value == job["status"]
+    assert document.question_count == job["created_questions_count"]
 
 
 def test_upload_extraction_failed_returns_422(
@@ -178,18 +188,26 @@ def test_upload_extraction_failed_returns_422(
     fake_llm_client.responses.extend([invalid, invalid])
     bank_id = BankService(db_session, test_settings).create_bank("失败题库").id
     db_session.commit()
-    filename, content, mime = _docx()
+    # No explicit answer marker: rules decline it, so the model fallback is exercised.
+    content = make_docx(["1. 没有答案标记的题目", "A. 甲", "B. 乙"])
 
     response = documents_client.post(
         "/api/v1/documents",
         data={"bank_id": bank_id},
-        files={"file": (filename, content, mime)},
+        files={"file": ("bad.docx", content, "application/octet-stream")},
     )
 
-    assert response.status_code == 422
-    error = _error(response)
-    assert error["code"] == "EXTRACTION_FAILED"
-    assert set(error["detail"]) >= {"document_id", "status", "report"}
+    # v0.4.0: a zero-question extraction no longer fails the request; the job ends as failed.
+    assert response.status_code == 202
+    job = wait_job(documents_client, response.json()["job_id"])
+    assert job["status"] == "failed"
+    assert job["created_questions_count"] == 0
+    assert job["failed_items_count"] >= 1
+    failures = documents_client.get(
+        f"/api/v1/documents/{response.json()['document_id']}/extraction-failures"
+    ).json()
+    assert failures["document"]["status"] == "failed"
+    assert failures["items"][0]["source_excerpt"].startswith("1.")
 
 
 def test_list_and_delete_documents(
@@ -203,14 +221,17 @@ def test_list_and_delete_documents(
         data={"bank_id": bank_id},
         files={"file": (filename, content, mime)},
     )
-    assert created.status_code == 201
-    document_id = created.json()["document"]["id"]
+    assert created.status_code == 202
+    document_id = created.json()["document_id"]
+    wait_job(documents_client, created.json()["job_id"])
 
     listing = documents_client.get(f"/api/v1/banks/{bank_id}/documents")
     assert listing.status_code == 200
     data = listing.json()
     assert data["total"] == 1
     assert data["items"][0]["id"] == document_id
+    assert data["items"][0]["latest_import_job"]["job_id"] == created.json()["job_id"]
+    assert data["items"][0]["latest_import_job"]["stage"] == "finished"
 
     missing_bank = documents_client.get("/api/v1/banks/424242/documents")
     assert missing_bank.status_code == 404

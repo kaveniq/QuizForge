@@ -22,9 +22,14 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=120, gt=0)
     llm_max_retries: int = Field(default=1, ge=0)
     llm_temperature: float = Field(default=0.1, ge=0, le=0.3)
+    extraction_model: str = ""
+    extraction_max_concurrency: int = Field(default=4, ge=1)
+    extraction_rule_first: bool = True
+    extraction_llm_max_retries: int = Field(default=2, ge=0)
     extract_chunk_chars: int = Field(default=6000, gt=0)
     extract_chunk_overlap: int = Field(default=200, ge=0)
     database_url: str = DEFAULT_DATABASE_URL
+    db_busy_timeout_ms: int = Field(default=15000, ge=0)
     data_dir: Path = DEFAULT_DATA_DIR
     max_upload_mb: int = Field(default=10, gt=0)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"

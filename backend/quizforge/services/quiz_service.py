@@ -10,6 +10,7 @@ from quizforge.domain.judge import judge_answer
 from quizforge.domain.schemas import AnswerResponse, ExtendedAnswerResponse, OverrideRequest
 from quizforge.errors import ErrorCode, QuizForgeError
 from quizforge.ingestion.llm_client import OpenAICompatibleClient, SubjectiveVerdict
+from quizforge.persistence.database import run_with_sqlite_retry
 from quizforge.persistence.models import AnswerRecord, Question
 from quizforge.persistence.repositories import AnswerRecordRepository, QuestionRepository
 
@@ -37,39 +38,66 @@ class QuizService:
 
     def submit_answer(self, question_id: int, user_answer: UserAnswer) -> AnswerResult:
         try:
-            question = self._require_question(question_id)
-            self._check_submission(question, user_answer)
-            result = judge_answer(question.type, question.answer, user_answer)
-            record = AnswerRecord(
-                question_id=question_id,
-                user_answer=result.normalized_user_answer,
-                is_correct=result.is_correct,
-                judge_mode=JudgeMode.RULE,
-                judge_status=JudgeStatus.GRADED,
-            )
-            if result.blank_results is not None:
-                record.judge_detail_json = {"blank_results": list(result.blank_results)}
-            if result.is_correct is None:
-                # The model call can take time. End the read transaction so the
-                # request does not hold a SQLite read lock while it waits.
-                self._session.expunge(question)
-                self._session.rollback()
-                self._grade_subjective(question, record)
+            def _write_objective() -> AnswerResult | tuple[Question, AnswerRecord]:
+                question = self._questions.lock_for_submission(question_id)
+                if question is None:
+                    raise QuizForgeError(ErrorCode.QUESTION_NOT_FOUND, "题目不存在")
+                self._check_submission(question, user_answer)
+                result = judge_answer(question.type, question.answer, user_answer)
+                record = AnswerRecord(
+                    question_id=question_id,
+                    user_answer=result.normalized_user_answer,
+                    is_correct=result.is_correct,
+                    judge_mode=JudgeMode.RULE,
+                    judge_status=JudgeStatus.GRADED,
+                )
+                if result.blank_results is not None:
+                    record.judge_detail_json = {"blank_results": list(result.blank_results)}
+                if result.is_correct is None:
+                    # The model call can take time. End the transaction so the
+                    # request does not hold a SQLite lock while it waits.
+                    self._session.expunge(question)
+                    self._session.rollback()
+                    return question, record
+                self._records.create(record)
+                response = self._response(question, record)
+                self._session.commit()
+                return response
+
+            outcome = run_with_sqlite_retry(_write_objective, session=self._session)
+            if not isinstance(outcome, tuple):
+                return outcome
+
+            question, record = outcome
+            self._grade_subjective(question, record)
+
+            def _write_subjective() -> AnswerResult:
                 current = self._questions.lock_for_submission(question_id)
                 if current is None:
                     raise QuizForgeError(ErrorCode.QUESTION_NOT_FOUND, "题目不存在")
                 if current.updated_at != question.updated_at:
                     raise QuizForgeError(ErrorCode.INVALID_INPUT, "题目已订正，请刷新后重新作答")
-            self._records.create(record)
-            response = self._response(question, record)
-            self._session.commit()
-            return response
+                persisted = AnswerRecord(
+                    question_id=record.question_id,
+                    user_answer=record.user_answer,
+                    is_correct=record.is_correct,
+                    judge_mode=record.judge_mode,
+                    judge_status=record.judge_status,
+                    judge_feedback=record.judge_feedback,
+                    judge_detail_json=record.judge_detail_json,
+                )
+                self._records.create(persisted)
+                response = self._response(current, persisted)
+                self._session.commit()
+                return response
+
+            return run_with_sqlite_retry(_write_subjective, session=self._session)
         except Exception:
             self._session.rollback()
             raise
 
     def submit_self_eval(self, record_id: int, is_correct: bool) -> ExtendedAnswerResponse:
-        try:
+        def _write() -> ExtendedAnswerResponse:
             record, question = self._require_gradable_record(record_id)
             if record.judge_mode != JudgeMode.SELF_EVAL or (
                 record.judge_status != JudgeStatus.PENDING_SELF_EVAL
@@ -81,12 +109,15 @@ class QuizService:
             response = self._extended_response(question, record)
             self._session.commit()
             return response
+
+        try:
+            return run_with_sqlite_retry(_write, session=self._session)
         except Exception:
             self._session.rollback()
             raise
 
     def override_answer(self, record_id: int, payload: OverrideRequest) -> ExtendedAnswerResponse:
-        try:
+        def _write() -> ExtendedAnswerResponse:
             record, question = self._require_gradable_record(record_id)
             if record.judge_status == JudgeStatus.PENDING_SELF_EVAL or record.is_correct is None:
                 raise QuizForgeError(ErrorCode.INVALID_INPUT, "请先完成自评")
@@ -109,6 +140,9 @@ class QuizService:
             response = self._extended_response(question, record)
             self._session.commit()
             return response
+
+        try:
+            return run_with_sqlite_retry(_write, session=self._session)
         except Exception:
             self._session.rollback()
             raise

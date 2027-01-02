@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -12,14 +13,16 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import NoReturn
 from unicodedata import normalize
+from uuid import uuid4
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from quizforge.config import Settings
-from quizforge.domain.answer_format import store_answer
+from quizforge.domain.answer_format import read_answer, store_answer
 from quizforge.domain.enums import DocumentStatus, ExtractionFailureStatus, QuestionType
 from quizforge.domain.schemas import (
+    ImportAccepted, ImportJobSummary,
     DocumentDeleteResponse,
     DocumentImportResponse,
     DocumentRecoverySummary,
@@ -46,7 +49,10 @@ from quizforge.ingestion.base_parser import ParserRegistry
 from quizforge.ingestion.chunker import chunk_text
 from quizforge.ingestion.docx_parser import DocxParser
 from quizforge.ingestion.llm_client import LLMClient, OpenAICompatibleClient
-from quizforge.persistence.models import Bank, Document, ExtractionFailureRecord, Question
+from quizforge.persistence.import_jobs import get_job, latest_jobs
+from quizforge.persistence.models import Bank, Document, ExtractionFailureRecord, ImportJob, Question
+from quizforge.pipeline.validate import content_hash
+from quizforge.services.import_manager import ImportManager
 from quizforge.persistence.repositories import (
     BankRepository,
     DocumentRepository,
@@ -197,6 +203,46 @@ class ExtractionService:
         self._parsers = parser_registry
         self._llm_client = OpenAICompatibleClient(settings) if llm_client is None else llm_client
 
+    async def enqueue(self, manager: ImportManager, bank_id: int, filename: str, content: bytes) -> ImportAccepted:
+        name = _sanitize_filename(filename)
+        parser = self._parsers.resolve(name)
+        if len(content) > self._settings.max_upload_mb * 1024 * 1024:
+            raise QuizForgeError(ErrorCode.FILE_TOO_LARGE, "文件超过上传大小上限")
+        accepted, path = await asyncio.to_thread(self._reserve, bank_id, name, content)
+        manager.submit(accepted.job_id, path, parser, self._llm_client)
+        return accepted
+
+    def _reserve(self, bank_id: int, name: str, content: bytes) -> tuple[ImportAccepted, Path]:
+        saved: Path | None = None
+        try:
+            digest = sha256(content).hexdigest()
+            document = self._documents.create_for_import(bank_id, name, digest)
+            if document is None:
+                self._require_bank(bank_id)
+                self._check_duplicate(digest)
+                raise RuntimeError("无法创建文档")
+            uploads = self._upload_directory()
+            uploads.mkdir(parents=True, exist_ok=True)
+            path = uploads / f"{document.id}_{name}"
+            with path.open("xb") as upload:
+                saved = path
+                upload.write(content)
+            document.file_path = path.relative_to(uploads.parent).as_posix()
+            job = ImportJob(job_id=str(uuid4()), document_id=document.id, status="queued")
+            self._session.add(job)
+            response = ImportAccepted.model_validate(job)
+            self._session.commit()
+            logger.info("后台导入已受理", extra={"fields": {"job_id": response.job_id, "file_hash": digest}})
+            return response, path
+        except Exception:
+            if saved is not None:
+                self._unlink_upload(saved)
+            self._session.rollback()
+            raise
+
+    def import_status(self, *, document_id: int | None = None, job_id: str | None = None) -> ImportJobSummary:
+        return get_job(self._session, document_id=document_id, job_id=job_id)
+
     def import_document(self, bank_id: int, filename: str, content: bytes) -> DocumentImportResponse:
         started_at = perf_counter()
         saved_path: Path | None = None
@@ -313,8 +359,9 @@ class ExtractionService:
             self._require_bank(bank_id)
             items, total = self._documents.list(bank_id, skip=skip, limit=limit)
             counts = self._failures.counts(item.id for item in items)
+            jobs = latest_jobs(self._session, (item.id for item in items))
             return DocumentListResponse(
-                items=[self._document_summary(item, counts.get(item.id, (0, 0))) for item in items],
+                items=[self._document_summary(item, counts.get(item.id, (0, 0)), jobs.get(item.id)) for item in items],
                 total=total,
                 skip=skip,
                 limit=limit,
@@ -333,7 +380,7 @@ class ExtractionService:
             counts = self._failures.counts([document_id]).get(document_id, (0, 0))
             return ExtractionFailurePage(
                 document=FailureDocumentSummary(
-                    **self._document_summary(document, counts).model_dump(),
+                    **self._document_summary(document, counts, latest_jobs(self._session, [document_id]).get(document_id)).model_dump(),
                     retryable_count=self._failures.count_retryable(document_id),
                 ),
                 items=[
@@ -382,7 +429,12 @@ class ExtractionService:
         fields = candidate.model_dump()
         validate_question_or_raise(fields)
         question_no = (failure.recognized or {}).get("question_no")
+        digest = content_hash(QuestionType(candidate.type), candidate.stem, candidate.answer)
+        existing = self._questions.get_by_hash(failure.document_id, digest)
+        if existing is not None:
+            raise QuizForgeError(ErrorCode.QUESTION_VALIDATION_FAILED, "文档中已存在相同题目")
         question = self._questions.create(Question(
+            extraction_source="manual", content_hash=digest,
             document_id=failure.document_id,
             order_index=self._questions.next_order_index(failure.document_id),
             question_no=question_no if isinstance(question_no, str) else "",
@@ -458,13 +510,24 @@ class ExtractionService:
             return skipped
 
         seen = {(kind, _stem_key(stem)) for kind, stem in self._questions.list_stems(document_id)}
-        candidates = [question for question in questions if (question.type, _stem_key(question.stem)) not in seen]
+        candidates: list[Question] = []
+        seen_hashes: set[str] = set()
+        for question in questions:
+            if (question.type, _stem_key(question.stem)) in seen:
+                continue
+            digest = content_hash(question.type, question.stem, read_answer(question.type, question.answer))
+            if digest in seen_hashes or self._questions.get_by_hash(document_id, digest) is not None:
+                continue
+            seen_hashes.add(digest)
+            question.content_hash = digest
+            candidates.append(question)
         if not candidates:
             failure.reason = "识别出的题目已存在" if questions else reason
             result = ExtractionRetryItem(failure_id=failure_id, status="failed", reason=failure.reason)
         else:
             first_index = self._questions.next_order_index(document_id)
             for order_index, question in enumerate(candidates, first_index):
+                question.extraction_source = "llm"
                 question.document_id = document_id
                 question.order_index = order_index
             self._questions.create_many(candidates)
@@ -489,11 +552,12 @@ class ExtractionService:
 
     @staticmethod
     def _document_summary(
-        document: Document, counts: tuple[int, int],
+        document: Document, counts: tuple[int, int], job: ImportJobSummary | None = None,
     ) -> DocumentRecoverySummary:
         total, recovered = counts
         return DocumentRecoverySummary(
             **DocumentResponse.model_validate(document).model_dump(),
+            latest_import_job=job,
             pending_count=total - recovered,
             recovered_count=recovered,
             unavailable_count=max(document.failed_count - total, 0),

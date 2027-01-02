@@ -468,3 +468,7 @@ T-01 至 T-10b 已合并至 `main`。T-11 路由和发布文档已装配在 `fea
   3. **前端与端到端走查**：`cd frontend && npm run build` 0 错误；按 `docs/09-operations.md` §4 从零启动前后端，逐条完成 `docs/11-traceability.md` §3 的 **17 项人工交付验收脚本**。
   4. **版本发布**：更新 `docs/11-traceability.md` 与 `CHANGELOG.md`，在 `main` 上核查 commit 历史均符合 Conventional Commits 后打 annotated tag `v0.1.0`。
 - **监管返工记录**: （无）
+
+## v0.4.0 后台导入（FR-02～FR-06、FR-08）
+
+Maker 负责 004 迁移、独立 pipeline、异步任务与取数 API、前端进度和契约。独立 QA 负责编写验收用例、更新旧同步断言和盲审。交付前在隔离副本比对历史数据，并运行 pytest、mypy 与前端构建。

@@ -73,11 +73,30 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
+class ImportJob(Base):
+    __tablename__ = "import_jobs"
+    __table_args__ = (Index("ix_import_jobs_document_created", "document_id", "created_at"),)
+
+    job_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(16), server_default="queued")
+    stage: Mapped[str] = mapped_column(String(16), server_default="queued")
+    total_chunks: Mapped[int] = mapped_column(server_default=text("0"))
+    completed_chunks: Mapped[int] = mapped_column(server_default=text("0"))
+    rule_extracted_count: Mapped[int] = mapped_column(server_default=text("0"))
+    llm_extracted_count: Mapped[int] = mapped_column(server_default=text("0"))
+    created_questions_count: Mapped[int] = mapped_column(server_default=text("0"))
+    failed_items_count: Mapped[int] = mapped_column(server_default=text("0"))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
 class Question(Base):
     __tablename__ = "questions"
     __table_args__ = (
         UniqueConstraint("document_id", "order_index"),
         Index("ix_questions_type", "type"),
+        Index("ix_questions_document_hash", "document_id", "content_hash", unique=True),
         CheckConstraint(
             f"answer <> '' OR review_status = '{ReviewStatus.UNVERIFIED.value}'",
             name="ck_questions_missing_answer_unverified",
@@ -87,6 +106,9 @@ class Question(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    extraction_source: Mapped[str | None] = mapped_column(String(8))
+    content_hash: Mapped[str | None] = mapped_column(String(64))
+    import_job_id: Mapped[str | None] = mapped_column(ForeignKey("import_jobs.job_id", ondelete="SET NULL"))
     order_index: Mapped[int]
     question_no: Mapped[str] = mapped_column(String(32), default="", server_default="")
     type: Mapped[QuestionType] = mapped_column(

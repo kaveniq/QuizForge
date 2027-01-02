@@ -47,7 +47,7 @@ def test_health(client: TestClient, test_settings: Settings) -> None:
     response = client.get("/health", headers={"Origin": "http://localhost:5173"})
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "version": "0.3.0", "db": "ok"}
+    assert response.json() == {"status": "ok", "version": "0.4.0", "db": "ok"}
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
     assert "未配置模型密钥" in test_settings.log_file.read_text(encoding="utf-8")
 
@@ -63,7 +63,7 @@ def test_quizforge_error(client: TestClient, test_app: FastAPI) -> None:
     assert response.json() == {
         "error": {"code": "QUESTION_VALIDATION_FAILED", "message": "题目校验失败", "detail": ["V4"]}
     }
-    assert len(ERROR_STATUS_CODES) == len(ErrorCode) == 14
+    assert len(ERROR_STATUS_CODES) == len(ErrorCode) == 15
 
 
 def test_request_validation_error(client: TestClient, test_app: FastAPI) -> None:
@@ -257,7 +257,7 @@ def test_settings_default_database_follows_data_dir(tmp_path: Path, monkeypatch:
     monkeypatch.delenv("DATABASE_URL", raising=False)
     settings = Settings(_env_file=None, data_dir=tmp_path)
     assert settings.database_url == f"sqlite:///{(tmp_path / 'quizforge.db').as_posix()}"
-    assert len(Settings.model_fields) == 18
+    assert len(Settings.model_fields) == 23
 
 
 def test_question_patch_ignores_read_only_fields() -> None:
@@ -291,6 +291,7 @@ def test_all_error_codes_map_to_contract_statuses() -> None:
         ErrorCode.INVALID_INPUT: 400,
         ErrorCode.BANK_NOT_FOUND: 404,
         ErrorCode.DOCUMENT_NOT_FOUND: 404,
+        ErrorCode.IMPORT_JOB_NOT_FOUND: 404,
         ErrorCode.QUESTION_NOT_FOUND: 404,
         ErrorCode.ISSUE_NOT_FOUND: 404,
         ErrorCode.DUPLICATE_BANK_NAME: 409,

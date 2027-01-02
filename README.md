@@ -4,10 +4,10 @@
 - 📄 将教师下发的 `.docx` 题库抽取为结构化题库，支持作答判题、查看解析、标记异常与人工订正。
 - 🛠️ 按生产级工程标准交付，以 `AGENTS.md` 与 `docs/00`–`11` 文档体系作为唯一事实源。
 
-[![Version](https://img.shields.io/badge/Version-v0.3.0-1a7f37?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.4.0-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.3.0-0969da?style=flat-square)](./CHANGELOG.md#v030)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.4.0-0969da?style=flat-square)](./CHANGELOG.md#v040)
 
 ---
 
@@ -18,6 +18,10 @@
 | [**📚 题库与导入**](./docs/04-question-schema.md) | 按课程管理单层题库。上传 `.docx` 后分块抽取六种题型，使用文件哈希检查重复导入。 | `python-docx` `OpenAI SDK` |
 | [**🧩 失败明细与补录**](./docs/05-api-contract.md) | 点击文档名查看失败原因，对照原文重新识别或人工补录。新增题目追加到文档末尾。 | `Alembic` `SQLite` |
 | [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文顺序作答，查看判题结果、参考答案与解析。可回看错题、标记异常并手动订正题目。 | `FastAPI` `Vue 3` |
+
+#### v0.4.0 后台导入
+
+上传后即可切页。展开文档可查看导入阶段、块数、规则和 AI 各自入库的题数。首题入库即可开始刷题。只读资产接口和进度接口见 [接口契约](./docs/05-api-contract.md)。旧库需在备份后显式升级到 004。
 
 #### v0.3.0 版本更新（Release Notes）
 
@@ -66,10 +70,14 @@ Set-Location ..
 
 日常启动可双击 `start.bat` 或在 PowerShell 执行 `.\start.ps1`，浏览器默认打开 `http://127.0.0.1:8000`。更新源码后如已有旧构建，请先在 `frontend` 执行 `npm run build` 刷新页面。联调时执行 `.\start.bat --dev` 或 `.\start.ps1 -Dev`。用 Ctrl+C 或关闭启动窗口结束服务。旧库请先按「版本升级」备份并迁移。
 
-在 `backend/.env` 中可调整以下 v0.3.0 配置。
+在 `backend/.env` 中可调整提取、判题和启动配置。
 
 | 配置项 | 默认值 | 用途 |
 | :--- | :--- | :--- |
+| `EXTRACTION_MODEL` | 空 | 提取专用模型，空值沿用 LLM_MODEL。 |
+| `EXTRACTION_MAX_CONCURRENCY` | `4` | 后台提取的最大并发调用数。 |
+| `EXTRACTION_RULE_FIRST` | `true` | 启用规则优先提取。 |
+| `EXTRACTION_LLM_MAX_RETRIES` | `2` | 模型限流及瞬时错误的额外重试次数。 |
 | `SUBJECTIVE_JUDGE_MODE` | `ai` | 主观题使用 AI 判题，设为 `self_eval` 可直接自评。 |
 | `FRONTEND_DIST_DIR` | `frontend/dist` | 后端托管的前端构建目录，相对路径从仓库根目录算起。 |
 | `APP_HOST` | `127.0.0.1` | 一键启动时后端的监听地址。 |
@@ -101,15 +109,15 @@ npm install
 npm run dev
 ```
 
-手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.3.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.4.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
 
 ---
 
 ### 🔄 版本升级
 
-#### 升级到 v0.3.0
+#### 升级到 v0.4.0
 
-支持从标准 v0.1.0 或 v0.2.0 数据库原地升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `003` 保留原题、作答和失败摘要。没有留存原文的旧失败明细可以手动订正。启动脚本不会自动迁移。
+支持从标准 v0.1.0、v0.2.0 或 v0.3.0 数据库原地升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `004` 保留原题、作答和失败摘要。没有留存原文的旧失败明细可以手动订正。启动脚本不会自动迁移。
 
 #### 从 v0.1.0 升级到 v0.2.0
 
@@ -161,4 +169,4 @@ v0.2.0 新增查看文档失败明细与单条订正补录：展开题库后点�
 
 ---
 
-<sub>✨ QuizForge v0.3.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
+<sub>✨ QuizForge v0.4.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>

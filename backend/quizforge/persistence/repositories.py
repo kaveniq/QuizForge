@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from quizforge.config import Settings
 from quizforge.domain.answer_format import read_answer, read_submission
 from quizforge.domain.enums import JudgeStatus, QuestionType
-from quizforge.domain.schemas import BankResponse, IssueFlagListItem, QuestionResponse, WrongRecord
+from quizforge.domain.schemas import AssetPage, BankResponse, IssueFlagListItem, QuestionAsset, QuestionResponse, WrongRecord
 from quizforge.persistence.database import Base
 from quizforge.persistence.models import (
     AnswerRecord, Bank, Document, ExtractionFailureRecord, IssueFlag, Question,
@@ -171,6 +171,35 @@ class DocumentRepository(_Repository[Document]):
 
 class QuestionRepository(_Repository[Question]):
     model = Question
+
+    def get_by_hash(self, document_id: int, digest: str) -> Question | None:
+        return self.session.scalar(select(Question).where(
+            Question.document_id == document_id, Question.content_hash == digest,
+        ))
+
+    def assets(self, bank_id: int | None, document_id: int | None, question_type: QuestionType | None,
+               extraction_source: str | None, keyword: str | None, wrong_only: bool,
+               offset: int, limit: int) -> AssetPage:
+        query = self._details()
+        for field, value in ((Document.bank_id, bank_id), (Question.document_id, document_id),
+                             (Question.type, question_type), (Question.extraction_source, extraction_source)):
+            if value is not None:
+                query = query.where(field == value)
+        if keyword:
+            query = query.where(Question.stem.contains(keyword, autoescape=True))
+        if wrong_only:
+            latest = (select(AnswerRecord.is_correct).where(AnswerRecord.question_id == Question.id,
+                      AnswerRecord.is_correct.is_not(None),
+                      or_(AnswerRecord.judge_status.is_(None), AnswerRecord.judge_status == JudgeStatus.GRADED))
+                      .order_by(AnswerRecord.answered_at.desc(), AnswerRecord.id.desc()).limit(1)
+                      .correlate(Question).scalar_subquery())
+            query = query.where(latest.is_(False))
+        total = self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = self.session.execute(query.order_by(Question.document_id, Question.order_index)
+                                    .offset(offset).limit(limit)).mappings()
+        items = [QuestionAsset.model_validate({**row, "answer": read_answer(row["type"], row["answer"])})
+                 for row in rows]
+        return AssetPage(items=items, total=total, offset=offset, limit=limit)
 
     def lock_for_submission(self, question_id: int) -> Question | None:
         self.session.execute(

@@ -27,6 +27,7 @@ from quizforge.services.bank_service import BankService
 from quizforge.services.extraction_service import ExtractionService
 from tests.api.test_documents_api import _docx, _error
 from tests.conftest import FakeLLMClient, create_test_app
+from tests.helpers import wait_job
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 MIGRATIONS = (
@@ -80,10 +81,11 @@ def _import_partial(
         data={"bank_id": bank_id},
         files={"file": (filename, content, mime)},
     )
-    assert created.status_code == 201
+    assert created.status_code == 202
     body = created.json()
-    document_id = body["document"]["id"]
-    assert body["document"]["failed_count"] >= 1
+    document_id = body["document_id"]
+    job = wait_job(documents_client, body["job_id"])
+    assert job["failed_items_count"] >= 1
     failures = documents_client.get(f"/api/v1/documents/{document_id}/extraction-failures")
     assert failures.status_code == 200
     items = failures.json()["items"]

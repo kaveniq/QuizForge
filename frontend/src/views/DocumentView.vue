@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import ImportProgress from '@/components/ImportProgress.vue'
+import { isImporting, useImportPolling } from '@/importPolling'
 import QuestionEditor from '@/components/QuestionEditor.vue'
 import {
   formatApiErrorMessage,
@@ -40,9 +42,9 @@ const backLink = computed(() => ({
   query: page.value ? { bank_id: String(page.value.document.bank_id) } : {},
 }))
 
-async function loadPage(offset) {
+async function loadPage(offset, quiet = false) {
   const sequence = ++loadSequence
-  loading.value = true
+  if (!quiet) loading.value = true
   loadError.value = ''
   try {
     const result = await listExtractionFailures(documentId.value, { skip: offset, limit: PAGE_SIZE })
@@ -112,6 +114,10 @@ function formatRecognized(value) {
   return typeof value === 'string' && value ? value : JSON.stringify(value, null, 2)
 }
 
+useImportPolling(() => isImporting(page.value?.document.latest_import_job) && documentId.value, async () => {
+  if (!saving.value && !retrying.value && !loading.value) await loadPage(skip.value, true)
+})
+
 watch(documentId, () => {
   page.value = null
   editingId.value = null
@@ -127,6 +133,7 @@ watch(documentId, () => {
     <header v-if="page">
       <h1>{{ page.document.filename }}</h1>
       <p>导入时间 {{ new Date(page.document.created_at).toLocaleString('zh-CN', { hour12: false }) }}</p>
+      <ImportProgress v-if="page.document.latest_import_job" :job="page.document.latest_import_job" :bank-id="page.document.bank_id" />
       <dl class="counts">
         <div><dt>导入成功</dt><dd>{{ page.document.question_count }}</dd></div>
         <div><dt>导入失败</dt><dd>{{ page.document.failed_count }}</dd></div>

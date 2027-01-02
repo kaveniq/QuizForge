@@ -164,6 +164,23 @@ export function listDocuments(bankId, params) {
   return request(`${API_V1}/banks/${bankId}/documents${toQuery(params)}`)
 }
 
+/** @param {number} documentId */
+export function getDocumentImportStatus(documentId) {
+  return request(`${API_V1}/documents/${documentId}/import-status`)
+}
+
+/** @param {string} jobId */
+export function getImportJob(jobId) {
+  return request(`${API_V1}/import-jobs/${jobId}`)
+}
+
+/**
+ * @param {{ bank_id?: number, document_id?: number, question_type?: string, extraction_source?: string, keyword?: string, wrong_only?: boolean, offset?: number, limit?: number }} [params]
+ */
+export function listQuestionAssets(params) {
+  return request(`${API_V1}/assets/questions${toQuery(params)}`)
+}
+
 export function listExtractionFailures(documentId, params) {
   return request(`${API_V1}/documents/${documentId}/extraction-failures${toQuery(params)}`)
 }
