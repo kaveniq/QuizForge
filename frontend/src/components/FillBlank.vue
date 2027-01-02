@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { BLANK_PLACEHOLDER, formatAnswer } from '@/questionTypes'
+import { formatAnswer, splitBlanks } from '@/questionTypes'
 
 const props = defineProps({
   question: { type: Object, required: true },
@@ -10,7 +10,7 @@ const props = defineProps({
   result: { type: Object, default: null },
 })
 const emit = defineEmits(['update:modelValue', 'override'])
-const parts = computed(() => props.question.stem.split(BLANK_PLACEHOLDER))
+const parts = computed(() => splitBlanks(props.question.stem))
 
 function updateBlank(index, value) {
   const answers = parts.value.slice(1).map((_, i) => props.modelValue[i] ?? '')

@@ -4,10 +4,10 @@
 - 📄 将教师下发的 `.docx` 题库抽取为结构化题库，支持作答判题、查看解析、标记异常与人工订正。
 - 🛠️ 按生产级工程标准交付，以 `AGENTS.md` 与 `docs/00`–`11` 文档体系作为唯一事实源。
 
-[![Version](https://img.shields.io/badge/Version-v0.4.0-1a7f37?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.4.1-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.4.0-0969da?style=flat-square)](./CHANGELOG.md#v040)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.4.1-0969da?style=flat-square)](./CHANGELOG.md#v041)
 
 ---
 
@@ -18,6 +18,12 @@
 | [**📚 题库与导入**](./docs/04-question-schema.md) | 按课程管理单层题库。上传 `.docx` 后分块抽取六种题型，使用文件哈希检查重复导入。 | `python-docx` `OpenAI SDK` |
 | [**🧩 失败明细与补录**](./docs/05-api-contract.md) | 点击文档名查看失败原因，对照原文重新识别或人工补录。新增题目追加到文档末尾。 | `Alembic` `SQLite` |
 | [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文顺序作答，查看判题结果、参考答案与解析。可回看错题、标记异常并手动订正题目。 | `FastAPI` `Vue 3` |
+
+#### v0.4.1 版本更新（Release Notes）
+
+- **带编号填空下划线源头修复**。前后端统一收口填空空位解析规则，`___1___`、`____2____`、`___ 3 ___` 与普通 `___`/`____` 均识别为 1 个空位，消除规则提取、V9 校验、作答判题、刷题页与订正页的空位计数偏差。
+- **人工订正填空自由编辑**。订正与补录填空题时可自由删除任意空位（至少保留 1 空）或点击「+ 添加空位」新增空位，实时展示题干空位数与答案空位数对齐状态，并提供一键同步，彻底避免多余空位必填死锁。
+- **失败明细统计卡交互筛选**。文档失败明细页顶部「导入失败」和「待处理」卡片支持点击筛选与高亮选中态，支持按状态分页与实时计数刷新，其余三张统计卡保持纯展示。本版本无数据库结构变更。
 
 #### v0.4.0 版本更新（Release Notes）
 
@@ -114,7 +120,7 @@ npm install
 npm run dev
 ```
 
-手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.4.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.4.1","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
 
 ---
 
@@ -174,4 +180,4 @@ v0.2.0 新增查看文档失败明细与单条订正补录：展开题库后点�
 
 ---
 
-<sub>✨ QuizForge v0.4.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
+<sub>✨ QuizForge v0.4.1 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>

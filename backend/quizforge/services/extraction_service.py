@@ -371,13 +371,24 @@ class ExtractionService:
             raise
 
     def list_extraction_failures(
-        self, document_id: int, skip: int = 0, limit: int = 20,
+        self,
+        document_id: int,
+        skip: int = 0,
+        limit: int = 20,
+        status: ExtractionFailureStatus | None = None,
     ) -> ExtractionFailurePage:
         try:
             document = self._documents.get(document_id)
             if document is None:
                 raise self._document_not_found(document_id)
             counts = self._failures.counts([document_id]).get(document_id, (0, 0))
+            total_count, recovered_count = counts
+            if status is ExtractionFailureStatus.PENDING:
+                filtered_total = total_count - recovered_count
+            elif status is ExtractionFailureStatus.RECOVERED:
+                filtered_total = recovered_count
+            else:
+                filtered_total = total_count
             return ExtractionFailurePage(
                 document=FailureDocumentSummary(
                     **self._document_summary(document, counts, latest_jobs(self._session, [document_id]).get(document_id)).model_dump(),
@@ -385,9 +396,9 @@ class ExtractionService:
                 ),
                 items=[
                     self._failure_detail(item)
-                    for item in self._failures.list(document_id, skip, limit)
+                    for item in self._failures.list(document_id, skip, limit, status=status)
                 ],
-                total=counts[0],
+                total=filtered_total,
                 skip=skip,
                 limit=limit,
             )

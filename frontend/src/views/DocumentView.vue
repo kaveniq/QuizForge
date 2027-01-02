@@ -29,6 +29,7 @@ const page = ref(null)
 const loading = ref(false)
 const loadError = ref('')
 const skip = ref(0)
+const statusFilter = ref('all')
 const editingId = ref(null)
 const saving = ref(false)
 const saveError = ref('')
@@ -44,11 +45,20 @@ const backLink = computed(() => ({
 
 async function loadPage(offset, quiet = false) {
   const sequence = ++loadSequence
+  const activeFilter = statusFilter.value
   if (!quiet) loading.value = true
   loadError.value = ''
   try {
-    const result = await listExtractionFailures(documentId.value, { skip: offset, limit: PAGE_SIZE })
+    const params = { skip: offset, limit: PAGE_SIZE }
+    if (activeFilter === 'pending') params.status = 'pending'
+    let result = await listExtractionFailures(documentId.value, params)
     if (sequence !== loadSequence) return
+    if (result.items.length === 0 && offset > 0 && result.total > 0) {
+      const lastOffset = Math.floor((result.total - 1) / PAGE_SIZE) * PAGE_SIZE
+      result = await listExtractionFailures(documentId.value, { ...params, skip: lastOffset })
+      if (sequence !== loadSequence) return
+      offset = lastOffset
+    }
     page.value = result
     skip.value = offset
   } catch (error) {
@@ -56,6 +66,14 @@ async function loadPage(offset, quiet = false) {
   } finally {
     if (sequence === loadSequence) loading.value = false
   }
+}
+
+function setFilter(nextFilter) {
+  if (saving.value || retrying.value || statusFilter.value === nextFilter) return
+  statusFilter.value = nextFilter
+  editingId.value = null
+  saveError.value = ''
+  loadPage(0)
 }
 
 function openEditor(id) {
@@ -77,7 +95,11 @@ async function recover(failure, question) {
   try {
     const result = await recoverExtractionFailure(id, failure.id, question)
     if (id !== documentId.value) return
-    page.value.items = page.value.items.map((item) => item.id === failure.id ? result.failure : item)
+    if (statusFilter.value === 'pending') {
+      page.value.items = page.value.items.filter((item) => item.id !== failure.id)
+    } else {
+      page.value.items = page.value.items.map((item) => item.id === failure.id ? result.failure : item)
+    }
     feedback.value = `已补录，刷题顺序号为 ${result.question.order_index}。`
     editingId.value = null
     await loadPage(skip.value)
@@ -120,6 +142,7 @@ useImportPolling(() => isImporting(page.value?.document.latest_import_job) && do
 
 watch(documentId, () => {
   page.value = null
+  statusFilter.value = 'all'
   editingId.value = null
   feedback.value = ''
   retryError.value = ''
@@ -134,13 +157,42 @@ watch(documentId, () => {
       <h1>{{ page.document.filename }}</h1>
       <p>导入时间 {{ new Date(page.document.created_at).toLocaleString('zh-CN', { hour12: false }) }}</p>
       <ImportProgress v-if="page.document.latest_import_job" :job="page.document.latest_import_job" :bank-id="page.document.bank_id" />
-      <dl class="counts">
-        <div><dt>导入成功</dt><dd>{{ page.document.question_count }}</dd></div>
-        <div><dt>导入失败</dt><dd>{{ page.document.failed_count }}</dd></div>
-        <div><dt>待处理</dt><dd>{{ page.document.pending_count }}</dd></div>
-        <div><dt>已补录</dt><dd>{{ page.document.recovered_count }}</dd></div>
-        <div><dt>无明细</dt><dd>{{ page.document.unavailable_count }}</dd></div>
-      </dl>
+      <div class="counts" role="group" aria-label="文档统计与失败明细筛选">
+        <div class="count-card">
+          <span class="count-label">导入成功</span>
+          <strong class="count-value">{{ page.document.question_count }}</strong>
+        </div>
+        <button
+          type="button"
+          class="count-card count-card--filter"
+          :class="{ 'count-card--active': statusFilter === 'all' }"
+          :aria-pressed="statusFilter === 'all'"
+          :disabled="saving || retrying"
+          @click="setFilter('all')"
+        >
+          <span class="count-label">导入失败</span>
+          <strong class="count-value">{{ page.document.failed_count }}</strong>
+        </button>
+        <button
+          type="button"
+          class="count-card count-card--filter"
+          :class="{ 'count-card--active': statusFilter === 'pending' }"
+          :aria-pressed="statusFilter === 'pending'"
+          :disabled="saving || retrying"
+          @click="setFilter('pending')"
+        >
+          <span class="count-label">待处理</span>
+          <strong class="count-value">{{ page.document.pending_count }}</strong>
+        </button>
+        <div class="count-card">
+          <span class="count-label">已补录</span>
+          <strong class="count-value">{{ page.document.recovered_count }}</strong>
+        </div>
+        <div class="count-card">
+          <span class="count-label">无明细</span>
+          <strong class="count-value">{{ page.document.unavailable_count }}</strong>
+        </div>
+      </div>
       <p v-if="page.document.unavailable_count" class="notice">
         有 {{ page.document.unavailable_count }} 条失败只保留了计数，缺少可供补录的历史明细。
       </p>
@@ -164,10 +216,24 @@ watch(documentId, () => {
     <div v-if="retryError" class="state state--error" role="alert">{{ retryError }}</div>
 
     <template v-if="page">
-      <h2>失败明细</h2>
-      <p v-if="page.total === 0" class="state state--empty">
-        {{ page.document.unavailable_count ? '此文档没有保留失败明细。' : '此文档没有失败明细。' }}
-      </p>
+      <h2>{{ statusFilter === 'pending' ? '失败明细（待处理）' : '失败明细' }}</h2>
+      <div v-if="page.total === 0" class="state state--empty">
+        <template v-if="statusFilter === 'pending'">
+          <p class="empty-text">
+            {{ page.document.recovered_count > 0 ? '当前没有待处理的失败明细，所有可补录条目均已处理完成。' : '当前没有待处理的失败明细。' }}
+          </p>
+          <button
+            v-if="page.document.failed_count > 0"
+            type="button"
+            class="empty-action"
+            :disabled="saving || retrying"
+            @click="setFilter('all')"
+          >查看全部失败明细</button>
+        </template>
+        <p v-else class="empty-text">
+          {{ page.document.unavailable_count ? '此文档没有保留失败明细。' : '此文档没有失败明细。' }}
+        </p>
+      </div>
       <article v-for="failure in page.items" :key="failure.id" class="failure">
         <div class="failure-header">
           <h3>{{ failure.reason }}</h3>
@@ -228,10 +294,40 @@ watch(documentId, () => {
 a { color: var(--qf-accent); }
 h1 { margin-bottom: 0.25rem; }
 header p, .muted { color: var(--qf-muted); }
-.counts { display: flex; flex-wrap: wrap; gap: 0.6rem; }
-.counts div { background: var(--qf-surface); border: 1px solid var(--qf-border); border-radius: 8px; padding: 0.55rem 0.8rem; }
+.counts { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 1rem 0; }
+.count-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 5.5rem;
+  background: var(--qf-surface);
+  border: 1px solid var(--qf-border);
+  border-radius: 8px;
+  padding: 0.55rem 0.85rem;
+  text-align: left;
+}
+.count-label { font-size: 0.85rem; color: var(--qf-muted); }
+.count-value { margin-top: 0.2rem; font-size: 1.2rem; font-weight: 600; color: var(--qf-text); }
+.count-card--filter {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.count-card--filter:hover:not(:disabled):not(.count-card--active) {
+  border-color: var(--qf-accent);
+  background: #f8fafc;
+}
+.count-card--active {
+  border-color: var(--qf-accent);
+  background: var(--qf-accent-soft);
+  box-shadow: 0 0 0 1px var(--qf-accent);
+}
+.count-card--active .count-label,
+.count-card--active .count-value {
+  color: var(--qf-accent);
+}
 dt { color: var(--qf-muted); }
-.counts dd { margin: 0.2rem 0 0; font-size: 1.2rem; font-weight: 600; }
+.empty-text { margin: 0; }
+.empty-action { margin-top: 0.65rem; }
 .notice { padding: 0.75rem; background: var(--qf-warn-bg); }
 .failure { background: var(--qf-surface); border: 1px solid var(--qf-border); border-radius: 8px; padding: 1rem; margin: 0 0 0.7rem; }
 .failure-header { display: flex; gap: 0.8rem; align-items: start; justify-content: space-between; }

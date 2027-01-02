@@ -1,6 +1,8 @@
 import re
 
-from quizforge.domain.answer_format import QuestionAnswer
+from quizforge.domain.answer_format import (
+    QuestionAnswer, count_blanks, normalize_blank_placeholders,
+)
 from quizforge.domain.enums import QuestionType
 from quizforge.domain.schemas import Option, QuestionCandidate
 
@@ -36,11 +38,11 @@ def parse_rule(text: str) -> QuestionCandidate | None:
             end = markers[i + 1].start() if i + 1 < len(markers) else len(body)
             options.append(Option(key=marker[1], text=body[marker.end():end].strip()))
         stem = body[:markers[0].start()].strip()
-    elif re.search(r"_{2,}", body):
+    elif count_blanks(body) > 0:
         kind = QuestionType.FILL_BLANK
-        stem = re.sub(r"_{2,}", "____", body)
+        stem = normalize_blank_placeholders(body)
         blanks = [raw]
-        if stem.count("____") > 1:
+        if count_blanks(stem) > 1:
             blanks = re.split(r"[;；]", raw)
             if len(blanks) == 1:
                 blanks = re.split(r"[,、]", raw)

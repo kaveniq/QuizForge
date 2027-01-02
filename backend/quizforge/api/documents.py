@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, UploadFile, status
 
 from quizforge.api.deps import DbDependency, SettingsDependency
+from quizforge.domain.enums import ExtractionFailureStatus
 from quizforge.domain.schemas import (
     DocumentDeleteResponse,
     ImportAccepted, ImportJobSummary,
@@ -61,8 +62,9 @@ def list_extraction_failures(
     service: ExtractionServiceDependency,
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
+    status: ExtractionFailureStatus | None = Query(None),
 ) -> ExtractionFailurePage:
-    return service.list_extraction_failures(document_id, skip=skip, limit=limit)
+    return service.list_extraction_failures(document_id, skip=skip, limit=limit, status=status)
 
 
 @router.post(

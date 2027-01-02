@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from quizforge.config import Settings
 from quizforge.domain.answer_format import read_answer, read_submission
-from quizforge.domain.enums import JudgeStatus, QuestionType
+from quizforge.domain.enums import ExtractionFailureStatus, JudgeStatus, QuestionType
 from quizforge.domain.schemas import AssetPage, BankResponse, IssueFlagListItem, QuestionAsset, QuestionResponse, WrongRecord
 from quizforge.persistence.database import Base
 from quizforge.persistence.models import (
@@ -279,11 +279,22 @@ class ExtractionFailureRepository(_Repository[ExtractionFailureRecord]):
         )
         return {document_id: (total, recovered) for document_id, total, recovered in rows}
 
-    def list(self, document_id: int, skip: int, limit: int) -> list[ExtractionFailureRecord]:
+    def list(
+        self,
+        document_id: int,
+        skip: int,
+        limit: int,
+        status: ExtractionFailureStatus | None = None,
+    ) -> list[ExtractionFailureRecord]:
+        query = select(ExtractionFailureRecord).where(
+            ExtractionFailureRecord.document_id == document_id
+        )
+        if status is ExtractionFailureStatus.PENDING:
+            query = query.where(ExtractionFailureRecord.recovered_question_id.is_(None))
+        elif status is ExtractionFailureStatus.RECOVERED:
+            query = query.where(ExtractionFailureRecord.recovered_question_id.is_not(None))
         return list(self.session.scalars(
-            select(ExtractionFailureRecord)
-            .where(ExtractionFailureRecord.document_id == document_id)
-            .order_by(ExtractionFailureRecord.id)
+            query.order_by(ExtractionFailureRecord.id)
             .offset(skip)
             .limit(limit)
         ))

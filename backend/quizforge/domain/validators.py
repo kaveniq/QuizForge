@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from quizforge.domain.answer_format import BLANK_PLACEHOLDER, QuestionAnswer, normalize_answer_shape
+from quizforge.domain.answer_format import QuestionAnswer, count_blanks, normalize_answer_shape
 from quizforge.domain.enums import SUBJECTIVE_TYPES, QuestionType, ReviewStatus
 from quizforge.domain.schemas import Option, QuestionCandidate, QuestionPatch, QuestionResponse
 from quizforge.errors import ErrorCode, QuizForgeError
@@ -134,7 +134,7 @@ def validate_question(
         )
 
     if question_type is QuestionType.FILL_BLANK and (
-        options not in (None, []) or not _valid_fill_answer(answer, stem.count(BLANK_PLACEHOLDER))
+        options not in (None, []) or not _valid_fill_answer(answer, count_blanks(stem))
     ):
         violations.append(ValidationViolation(
             code="V9", message="填空题选项须为空，每个 ____ 空位至少需要一个非空参考答案",
