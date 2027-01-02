@@ -408,7 +408,7 @@ class ExtractionService:
     def list_documents(self, bank_id: int, skip: int = 0, limit: int = 20) -> DocumentListResponse:
         try:
             self._require_bank(bank_id)
-            items, total = self._documents.list(bank_id, skip=skip, limit=limit)
+            items, total = self._documents.list_summaries(bank_id, skip=skip, limit=limit)
             counts = self._failures.counts(item.id for item in items)
             jobs = latest_jobs(self._session, (item.id for item in items))
             return DocumentListResponse(
@@ -429,7 +429,7 @@ class ExtractionService:
         status: ExtractionFailureStatus | None = None,
     ) -> ExtractionFailurePage:
         try:
-            document = self._documents.get(document_id)
+            document = self._documents.get_summary(document_id)
             if document is None:
                 raise self._document_not_found(document_id)
             counts = self._failures.counts([document_id]).get(document_id, (0, 0))
@@ -614,15 +614,20 @@ class ExtractionService:
 
     @staticmethod
     def _document_summary(
-        document: Document, counts: tuple[int, int], job: ImportJobSummary | None = None,
+        document: Document | DocumentResponse, counts: tuple[int, int], job: ImportJobSummary | None = None,
     ) -> DocumentRecoverySummary:
         total, recovered = counts
+        base = (
+            document
+            if isinstance(document, DocumentResponse)
+            else DocumentResponse.model_validate(document)
+        )
         return DocumentRecoverySummary(
-            **DocumentResponse.model_validate(document).model_dump(),
+            **base.model_dump(),
             latest_import_job=job,
             pending_count=total - recovered,
             recovered_count=recovered,
-            unavailable_count=max(document.failed_count - total, 0),
+            unavailable_count=max(base.failed_count - total, 0),
         )
 
     @staticmethod
