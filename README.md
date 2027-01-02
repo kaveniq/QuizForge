@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/badge/Version-v0.7.0-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.6.1-0969da?style=flat-square)](./CHANGELOG.md#v061)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.7.0-0969da?style=flat-square)](./CHANGELOG.md#v070)
 
 ---
 

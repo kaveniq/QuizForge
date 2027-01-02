@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [v0.7.0]
+
+### 新增
+
+- **统一工具注册中心（`ToolRegistry`）与零依赖 MCP Streamable HTTP 端点（`/mcp`）**：
+  - 新增 `backend/quizforge/services/tool_registry.py` 作为唯一工具定义源，统一注册 6 个备考工具：`get_wrong_question_stats`、`search_questions`、`generate_variant_questions`、`grade_and_record_answer`、`get_study_memory`、`update_study_memory`，同时导出 OpenAI Function Calling Schema 与 MCP Tool Descriptor；
+  - 新增 `backend/quizforge/services/mcp_service.py` 与 `backend/quizforge/api/mcp.py`，零新增第三方依赖实现 MCP Streamable HTTP / JSON-RPC 2.0 端点（默认 `POST /mcp`，`GET` 返回 `405`，`DELETE` 返回 `204`，支持 `Mcp-Session-Id` 会话头；可通过 `MCP_ENABLED` / `MCP_ENDPOINT_PATH` 开关或调整路径）。
+- **知识点粒度学习记忆（`study_memories`）与 Alembic `006` 无损迁移**：
+  - 新增 `backend/quizforge/domain/mastery.py` 与 `backend/quizforge/services/study_memory_service.py`，按 `(user_id, bank_id, knowledge_point)` 唯一索引维护知识点掌握度与复习调度记忆，提供 EMA 掌握度更新、`weak` / `developing` / `proficient` / `mastered` 四档分级、薄弱点摘要与间隔复习时间计算；
+  - 新增 Alembic `006`（`006_study_memories_and_tutor.py`），仅创建 `study_memories`、`tutor_sessions`、`tutor_messages` 三张新表及索引，不修改任何现有表结构与历史数据。
+- **AI 备考助教 Agent 多步工具循环（`/api/v1/tutor/*`）**：
+  - 新增 `backend/quizforge/services/tutor_agent_service.py`、`backend/quizforge/api/tutor.py` 与 `backend/quizforge/domain/tutor_schemas.py`，并在 `backend/quizforge/ingestion/llm_client.py` 扩展工具调用能力，实现可配置步数上限的多步工具调用循环与历史窗口裁剪，持久化对话、工具调用轨迹与生成变式题；
+  - 新增接口：`POST /api/v1/tutor/chat`、`GET /api/v1/tutor/sessions`、`GET /api/v1/tutor/sessions/{session_id}`、`DELETE /api/v1/tutor/sessions/{session_id}`、`GET /api/v1/tutor/memories`。变式题生成强制复用结构校验并仅通过指定工具回传，禁止自动修改题干、选项与答案。
+- **配置与版本同步**：在 `backend/quizforge/config.py` 与 `backend/.env.example` 新增 `DEFAULT_USER_ID`、`MEMORY_*`、`MCP_*` 与 `TUTOR_*` 系列配置项；前后端版本元数据（`backend/pyproject.toml`、`backend/quizforge/__init__.py`）升级至 `0.7.0`。
+- **测试与验收**：后端全量 `pytest` 563 项通过，含 26 项 v0.7.0 新增验收测试（`test_mastery_v070.py`、`test_tutor_tools_v070.py`、`test_mcp_v070.py`、`test_tutor_agent_v070.py`、`test_migration_v070.py`）并完成既有版本与迁移基线断言对齐。
+
+### 升级
+
+- 支持从标准 v0.1.0–v0.6.1 数据库原地无损升级：停止服务并备份数据库、上传文件及配置后，在 `backend` 目录使用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `006` 仅新增三张表与索引，不改动既有表结构与历史数据；启动脚本不会自动迁移。
+
 ## [v0.6.1]
 
 ### 新增
