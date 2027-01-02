@@ -12,8 +12,8 @@ from quizforge.domain.schemas import ImportJobSummary
 from quizforge.domain.validators import resolve_review_status
 from quizforge.errors import ErrorCode, QuizForgeError
 from quizforge.persistence.database import run_with_sqlite_retry
-from quizforge.persistence.models import Document, ExtractionFailureRecord, ImportJob, Question
-from quizforge.pipeline.contracts import ChunkResult
+from quizforge.persistence.models import Document, ExtractionFailureRecord, ImportJob, Question, utc_now
+from quizforge.pipeline.contracts import ChunkResult, NormalizeReport
 
 
 @dataclass(frozen=True)
@@ -39,12 +39,14 @@ class _PreparedFailure:
     recognized: dict[str, JsonValue] | None
 
 
-def _prepare_chunk(result: ChunkResult) -> tuple[list[_PreparedQuestion], list[_PreparedFailure]]:
+def _prepare_chunk(result: ChunkResult) -> tuple[list[_PreparedQuestion], list[_PreparedFailure], int]:
     # Perform pure-Python deduplication and serialization outside the SQLite write lock.
     seen_hashes: set[str] = set()
     questions: list[_PreparedQuestion] = []
+    intra_duplicates = result.skipped_duplicate_count
     for item in result.questions:
         if item.content_hash in seen_hashes:
+            intra_duplicates += 1
             continue
         seen_hashes.add(item.content_hash)
         q = item.candidate
@@ -70,20 +72,49 @@ def _prepare_chunk(result: ChunkResult) -> tuple[list[_PreparedQuestion], list[_
         )
         for failure in result.failures
     ]
-    return questions, failures
+    return questions, failures, intra_duplicates
+
+
+def _build_job_summary(job: ImportJob, canonical_text: str | None) -> ImportJobSummary:
+    has_canonical_text = bool(canonical_text and canonical_text.strip())
+    return ImportJobSummary.model_validate(
+        {
+            "job_id": job.job_id,
+            "document_id": job.document_id,
+            "status": job.status,
+            "stage": job.stage,
+            "total_chunks": job.total_chunks,
+            "completed_chunks": job.completed_chunks,
+            "rule_extracted_count": job.rule_extracted_count,
+            "llm_extracted_count": job.llm_extracted_count,
+            "created_questions_count": job.created_questions_count,
+            "failed_items_count": job.failed_items_count,
+            "skipped_duplicate_count": job.skipped_duplicate_count,
+            "has_canonical_text": has_canonical_text,
+            "error_message": job.error_message,
+        }
+    )
 
 
 def latest_jobs(session: Session, document_ids: Iterable[int]) -> dict[int, ImportJobSummary]:
-    jobs = session.scalars(select(ImportJob).where(ImportJob.document_id.in_(document_ids))
-                           .order_by(ImportJob.created_at, ImportJob.job_id))
-    return {job.document_id: ImportJobSummary.model_validate(job) for job in jobs}
+    rows = session.execute(
+        select(ImportJob, Document.canonical_text)
+        .join(Document, Document.id == ImportJob.document_id)
+        .where(ImportJob.document_id.in_(document_ids))
+        .order_by(ImportJob.created_at, ImportJob.job_id)
+    ).all()
+    return {job.document_id: _build_job_summary(job, canonical_text) for job, canonical_text in rows}
 
 
 def get_job(session: Session, *, job_id: str | None = None, document_id: int | None = None) -> ImportJobSummary:
     if document_id is None:
-        job = session.get(ImportJob, job_id)
-        if job:
-            return ImportJobSummary.model_validate(job)
+        row = session.execute(
+            select(ImportJob, Document.canonical_text)
+            .join(Document, Document.id == ImportJob.document_id)
+            .where(ImportJob.job_id == job_id)
+        ).one_or_none()
+        if row is not None:
+            return _build_job_summary(row[0], row[1])
     else:
         summary = latest_jobs(session, [document_id]).get(document_id)
         if summary:
@@ -119,8 +150,22 @@ class SQLiteAssetSink:
 
         run_with_sqlite_retry(_write)
 
+    def save_canonical(self, canonical_text: str, report: NormalizeReport) -> None:
+        text_value = canonical_text if canonical_text.strip() else None
+        summary_dict = report.to_dict()
+
+        def _write() -> None:
+            with self.factory.begin() as session:
+                job = self._locked(session)
+                document = session.get_one(Document, job.document_id)
+                document.canonical_text = text_value
+                document.cleaned_at = utc_now()
+                document.cleaning_summary = summary_dict
+
+        run_with_sqlite_retry(_write)
+
     def commit_chunk(self, result: ChunkResult) -> None:
-        prepared_questions, prepared_failures = _prepare_chunk(result)
+        prepared_questions, prepared_failures, intra_duplicates = _prepare_chunk(result)
         with self.chunk_lock:
             if result.index in self.counts:
                 return
@@ -128,7 +173,9 @@ class SQLiteAssetSink:
             def _write() -> int:
                 with self.factory.begin() as session:
                     job = self._locked(session)
-                    return self._store(session, job, result.index, prepared_questions, prepared_failures)
+                    return self._store(
+                        session, job, result.index, prepared_questions, prepared_failures, intra_duplicates,
+                    )
 
             created = run_with_sqlite_retry(_write)
             self.counts[result.index] = created
@@ -140,15 +187,20 @@ class SQLiteAssetSink:
         chunk_index: int,
         questions: list[_PreparedQuestion],
         failures: list[_PreparedFailure],
+        intra_duplicates: int,
     ) -> int:
         document = session.get_one(Document, job.document_id)
         unique: list[_PreparedQuestion] = []
+        cross_duplicates = 0
         if questions:
             existing = set(session.scalars(select(Question.content_hash).where(
                 Question.document_id == document.id,
                 Question.content_hash.in_([item.content_hash for item in questions]),
             )))
             unique = [item for item in questions if item.content_hash not in existing]
+            cross_duplicates = len(questions) - len(unique)
+        total_duplicates = intra_duplicates + cross_duplicates
+
         # A later chunk may already be visible. Insert in source order while
         # keeping primary keys (and their answer/issue references) stable.
         first = 1 + sum(n for i, n in self.counts.items() if i < chunk_index)
@@ -183,9 +235,12 @@ class SQLiteAssetSink:
         job.llm_extracted_count += sum(item.extraction_source == "llm" for item in unique)
         job.created_questions_count += len(unique)
         job.failed_items_count += len(failures)
+        job.skipped_duplicate_count += total_duplicates
         job.completed_chunks += 1
         job.stage = "validate" if job.completed_chunks == job.total_chunks else "extract"
-        document.question_count, document.failed_count = job.created_questions_count, job.failed_items_count
+        document.question_count = job.created_questions_count
+        document.failed_count = job.failed_items_count
+        document.duplicate_skipped_count = job.skipped_duplicate_count
         return len(unique)
 
     def finish(self, message: str | None = None) -> bool:

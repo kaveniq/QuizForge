@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     extraction_llm_max_retries: int = Field(default=2, ge=0)
     extract_chunk_chars: int = Field(default=6000, gt=0)
     extract_chunk_overlap: int = Field(default=200, ge=0)
+    pipeline_strip_headers_footers: bool = True
+    pipeline_stitch_broken_lines: bool = True
+    pipeline_merge_detached_answers: bool = True
+    pipeline_header_footer_min_repeat: int = Field(default=3, ge=2)
     database_url: str = DEFAULT_DATABASE_URL
     db_busy_timeout_ms: int = Field(default=15000, ge=0)
     data_dir: Path = DEFAULT_DATA_DIR

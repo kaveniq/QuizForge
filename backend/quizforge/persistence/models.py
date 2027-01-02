@@ -68,9 +68,21 @@ class Document(Base):
     )
     question_count: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     failed_count: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    duplicate_skipped_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    canonical_text: Mapped[str | None] = mapped_column(Text)
+    cleaned_at: Mapped[datetime | None] = mapped_column(DateTime)
+    cleaning_summary: Mapped[dict[str, int] | None] = mapped_column(JSON(none_as_null=True))
     extraction_report: Mapped[list[dict[str, str]] | None] = mapped_column(JSON(none_as_null=True))
     error_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+    @property
+    def skipped_duplicate_count(self) -> int:
+        return self.duplicate_skipped_count
+
+    @property
+    def has_canonical_text(self) -> bool:
+        return bool(self.canonical_text and self.canonical_text.strip())
 
 
 class ImportJob(Base):
@@ -87,6 +99,7 @@ class ImportJob(Base):
     llm_extracted_count: Mapped[int] = mapped_column(server_default=text("0"))
     created_questions_count: Mapped[int] = mapped_column(server_default=text("0"))
     failed_items_count: Mapped[int] = mapped_column(server_default=text("0"))
+    skipped_duplicate_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     error_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 

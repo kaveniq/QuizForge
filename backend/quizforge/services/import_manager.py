@@ -29,6 +29,10 @@ class ImportManager:
             settings.extract_chunk_chars, settings.extract_chunk_overlap,
             settings.extraction_max_concurrency, settings.extraction_rule_first,
             settings.extraction_llm_max_retries, settings.llm_max_retries,
+            strip_headers_footers=settings.pipeline_strip_headers_footers,
+            stitch_broken_lines=settings.pipeline_stitch_broken_lines,
+            merge_detached_answers=settings.pipeline_merge_detached_answers,
+            header_footer_min_repeat=settings.pipeline_header_footer_min_repeat,
         )
 
     def restore(self) -> None:
