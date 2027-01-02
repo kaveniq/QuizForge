@@ -1,5 +1,12 @@
 # QuizForge 原子任务看板（TASKS.md）
 
+## v0.3.0 Maker
+
+- 需求为 FR-04、FR-06、FR-07、FR-08、NFR-01、NFR-03、NFR-06、NFR-08。
+- 可修改本轮对应 `docs/` 规格、`backend/quizforge/`（含 Alembic 迁移）、`frontend/`、`backend/.env.example`、`README.md`、`start.bat` 和 `start.ps1`。
+- `tests/` 由独立验收方维护。Maker 运行既有 pytest、mypy、前端构建，并使用隔离临时 SQLite 验证迁移。
+- 按文档先行实施，在工作分支本地提交。独立验收负责发布门禁。
+
 > 本文件由「大脑（Architect）」维护，作为「工人（Worker）」在独立 `git worktree` 中的派单依据与「监管（Supervisor）」的验收清单。
 > 每张任务单必须明确：**对应需求编号（FR/NFR）**、**前置依赖与并行性**、**必读契约**、**允许修改的文件白名单**、**禁止修改区**与**确定性验收标准**。
 > 文档是唯一事实源：`docs/00`–`11` 在常规业务开发任务中严格只读，发现契约矛盾或连续返工 2 次须立即熔断升级大脑（见 `AGENTS.md` 第 9 节）。

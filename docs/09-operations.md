@@ -28,6 +28,11 @@
 | `MAX_UPLOAD_MB` | 否 | `10` | 上传大小上限 |
 | `LOG_LEVEL` | 否 | `INFO` | 日志级别 |
 | `CORS_ORIGINS` | 否 | `http://localhost:5173` | 前端来源白名单 |
+| `SUBJECTIVE_JUDGE_MODE` | 否 | `ai` | 主观题判题模式 `ai` 或 `self_eval` |
+| `FRONTEND_DIST_DIR` | 否 | `frontend/dist` | 前端构建目录，相对路径以仓库根目录为基准 |
+| `APP_HOST` | 否 | `127.0.0.1` | 后端监听地址 |
+| `APP_PORT` | 否 | `8000` | 后端监听端口 |
+| `STARTUP_TIMEOUT_SECONDS` | 否 | `30` | Windows 启动器等待健康检查就绪的时间 |
 
 `.env.example` 必须与上表完全一致（值用占位符，不含真实密钥）。
 
@@ -63,6 +68,8 @@ npm install
 ```
 
 ### 4.2 日常启动
+
+Windows 可双击 `start.bat` 或运行 `start.ps1`。脚本从 `backend/.env` 读取设置并检查 `backend/.venv`。默认模式按需构建前端，启动后端并等待 `/health`，随后打开浏览器。`start.bat --dev` 或 `start.ps1 -Dev` 启动后端热重载与 Vite。退出时清理子进程。旧库启动时提示备份并手动运行 `python -m quizforge.init_db`。启动脚本始终只检查数据库，迁移须手动执行。
 
 ```bash
 # 终端 1
