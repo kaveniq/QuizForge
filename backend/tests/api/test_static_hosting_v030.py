@@ -28,7 +28,7 @@ def test_frontend_dist_serves_spa_and_preserves_api_and_health(
     with TestClient(app, raise_server_exceptions=False) as client:
         health = client.get("/health")
         assert health.status_code == 200
-        assert health.json()["version"] == "0.6.1"
+        assert health.json()["version"] == "0.7.0"
 
         missing_api = client.get("/api/v1/banks")
         assert missing_api.status_code in (200, 404, 422)

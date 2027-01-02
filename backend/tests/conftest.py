@@ -1,5 +1,7 @@
 import json
 from collections import deque
+
+pytest_plugins = ["tests.tutor_v070_helpers"]
 from collections.abc import Iterator
 from pathlib import Path
 
