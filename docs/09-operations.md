@@ -22,7 +22,11 @@
 | `LLM_MAX_RETRIES` | 否 | `1` | 结构校验失败后的重试次数 |
 | `LLM_TEMPERATURE` | 否 | `0.1` | 抽取温度，不得高于 0.3 |
 | `EXTRACT_CHUNK_CHARS` | 否 | `6000` | 单块字符上限 |
-| `EXTRACT_CHUNK_OVERLAP` | 否 | `200` | 相邻块重叠字符数 |
+| `EXTRACT_CHUNK_OVERLAP` | 否 | `200` | 相邻块重叠字符数（兼容保留；流水线按题原子切块零重叠） |
+| `PIPELINE_STRIP_HEADERS_FOOTERS` | 否 | `true` | 是否剔除高频重复页眉/页脚/水印与孤立页码行 |
+| `PIPELINE_STITCH_BROKEN_LINES` | 否 | `true` | 是否智能缝合 PDF 转 Word 断行与选项/单词劈断 |
+| `PIPELINE_MERGE_DETACHED_ANSWERS` | 否 | `true` | 是否自动识别并对齐文末/章节末集中参考答案区 |
+| `PIPELINE_HEADER_FOOTER_MIN_REPEAT` | 否 | `3` | 判定页眉/页脚/水印的最少重复行次数（至少 2） |
 | `EXTRACTION_MODEL` | 否 | 空 | 提取专用模型，空值沿用 LLM_MODEL |
 | `EXTRACTION_MAX_CONCURRENCY` | 否 | 4 | 本实例同时进行的模型提取调用上限，至少 1 |
 | `EXTRACTION_RULE_FIRST` | 否 | true | 优先规则提取 |
@@ -132,7 +136,7 @@ sqlite3 data/quizforge.db ".backup data/backups/manual-$(date +%Y%m%d).db"
 |---|---|
 | 导入返回 502 | 检查 `.env` 的 Key 与 base_url；查看日志 `LLM` 相关行；用 curl 直接测端点 |
 | 导入返回 504 | 调大 `LLM_TIMEOUT_SECONDS`；调小 `EXTRACT_CHUNK_CHARS` 减少单次输出量 |
-| 题目数量明显少于原文 | 查看 `documents.extraction_report`；多为跨块切分导致，可调大 overlap |
+| 题目数量明显少于原文 | 查看文档失败明细、去重跳过数（`skipped_duplicate_count`）与 `GET /api/v1/documents/{document_id}/canonical-text` 清洗摘要；检查 `.env` 中 `PIPELINE_*` 清洗开关并在失败明细页重新识别或人工补录（v0.5.0 起采用零重叠按题原子切块，不再依赖调大 overlap） |
 | 重复导入被误拒 | 确认是否真的同一文件（`file_hash`）；确属误判则删除原文档后重传 |
 | 删除题库后仍能查到题目 | 检查 `PRAGMA foreign_keys` 是否开启；检查删除是否走了 Repository 方法 |
 | 数据库锁 | 确认没有第二个进程占用 db；SQLite 单写，避免同时开多个实例 |
@@ -144,4 +148,4 @@ sqlite3 data/quizforge.db ".backup data/backups/manual-$(date +%Y%m%d).db"
 3. `.env` 权限设为仅本人可读（`chmod 600`）。
 4. 上传文件只落盘不执行，文件名做净化（去除路径分隔符与 `..`）。
 
-后台任务在单进程 lifespan 管理，正常关闭等待正在运行的导入完成。异常退出后，重新启动会调度已受理的 queued 任务；已中断的 running 任务保留已提交内容并显示中断原因。需要重导时先处理已有文档。升级到 004 前通过 SQLite 在线备份及 uploads 备份保留回退点，再显式运行初始化命令。
+后台任务在单进程 lifespan 管理，正常关闭等待正在运行的导入完成。异常退出后，重新启动会调度已受理的 queued 任务；已中断的 running 任务保留已提交内容并显示中断原因。需要重导时先处理已有文档。升级到 004 / 005 前通过 SQLite 在线备份及 uploads 备份保留回退点，再显式运行初始化命令。

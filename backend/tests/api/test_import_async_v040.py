@@ -109,7 +109,7 @@ def test_upload_returns_202_within_a_second_while_llm_is_blocked(
         assert set(snapshot) == {
             "job_id", "document_id", "status", "stage", "total_chunks", "completed_chunks",
             "rule_extracted_count", "llm_extracted_count", "created_questions_count",
-            "failed_items_count", "error_message",
+            "failed_items_count", "skipped_duplicate_count", "has_canonical_text", "error_message",
         }
         assert client.get(f"/api/v1/import-jobs/{accepted['job_id']}").json() == snapshot
 
@@ -392,10 +392,10 @@ def test_duplicate_questions_inside_one_document_are_deduplicated_by_content_has
         session.rollback()
 
 
-def test_overlapping_oversized_question_windows_do_not_create_duplicates(
+def test_oversized_numbered_question_reaches_model_once_in_full(
     test_settings: Settings, db_engine: Engine,
 ) -> None:
-    """An oversized question is split with overlap; the model sees it twice but only one row is stored."""
+    """FR-04/05: preserve the entire numbered question, including its original tail."""
     llm = ScriptedLLM(lambda *_: json.dumps({
         "questions": [{"question_no": "1", "type": "judge", "stem": "超长题目同一题", "options": [],
                        "answer": "true", "analysis": ""}],
@@ -410,8 +410,8 @@ def test_overlapping_oversized_question_windows_do_not_create_duplicates(
     ) as client:
         _, job = upload_and_wait(client, bank_id, "long.docx", content)
 
-    assert job["total_chunks"] >= 2
-    assert len(llm.calls) >= 2
+    assert job["total_chunks"] == 1
+    assert [text for text, _ in llm.calls] == ["1. 超长题目同一题" + "，很长的内容" * 12]
     assert job["created_questions_count"] == 1
     assert _count(db_engine, Question) == 1
 

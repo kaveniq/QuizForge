@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [v0.5.0]
+
+### 新增
+
+- 升级 `DocxParser` 按 `document.element.body` 真实阅读顺序遍历段落（`CT_P`）与表格（`CT_Tbl`），表格按行以 ` | ` 拼接并跳过水平/垂直合并续接单元格，避免合并单元格内容重复或错位。
+- 在零侵入 `quizforge/pipeline/` 内构建可插拔脏数据清洗规则链（`cleaner.py`）：异常不可见字符与全角空白清理、高频重复页眉/页脚/水印及孤立页码剔除（保护合法短选项与题型/答案标题）、PDF 转 Word 断行与英文连字符智能缝合、题号/选项/带编号空位/答案解析标签规整，产出结构化 `NormalizeReport` 与标准干净文本 `canonical_text`。
+- 升级 `chunk` 阶段：支持文末/章节末集中参考答案区自动识别与按题号回填对齐（并剥离已消费答案区），严格按完整题目原子块零重叠打包，超长无题号文本仅在换行/句末标点/词边界切分。
+- 新增配置项 `PIPELINE_STRIP_HEADERS_FOOTERS`、`PIPELINE_STITCH_BROKEN_LINES`、`PIPELINE_MERGE_DETACHED_ANSWERS`、`PIPELINE_HEADER_FOOTER_MIN_REPEAT`（统一经 `Settings` 与 `.env.example` 注入）。
+- 新增只读接口 `GET /api/v1/documents/{document_id}/canonical-text`（默认返回 JSON 清洗摘要与标准干净文本，支持 `?download=true&format=md|txt` 下载）；文档详情、文档列表摘要与导入任务进度接口同步返回 `skipped_duplicate_count` 与 `has_canonical_text`。
+- `DocumentView.vue` 在顶部保留 v0.4.1 方案 A 筛选卡布局，支持展示轻量提示「去重跳过 N 条」以及在存在标准干净文本时提供「预览干净文本」弹窗（含清洗摘要与一键复制）和「导出文本」按钮。
+
+### 变更
+
+- 同步/异步导入过程中因 `content_hash` 去重跳过的题目仅累加 `skipped_duplicate_count` / `duplicate_skipped_count`，彻底与待处理失败明细（`extraction_failures`）和失败计数分家。
+
+### 升级
+
+- 停服并备份数据库、上传文件及配置后，在 `backend` 手动运行 `python -m quizforge.init_db` 无损升级至 Alembic `005`（新增 `documents.canonical_text`、`cleaned_at`、`cleaning_summary`、`duplicate_skipped_count` 与 `import_jobs.skipped_duplicate_count`）。参见 [v0.5.0 升级说明](./README.md#升级到-v050)。
+
 ## [v0.4.1]
 
 ### 修复

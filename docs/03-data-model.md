@@ -149,3 +149,17 @@ v0.3.0 通过 Alembic `003` 添加可空字段、扩展题型约束并放宽 `is
 
 `import_jobs` 以 `job_id`（UUID 字符串）为主键，`document_id` 外键随文档级联删除。记录创建时间、状态、阶段、错误消息及接口契约中的六个块/产出计数。文档的 pending 状态覆盖排队及运行期。
 `questions` 增加可空的 `extraction_source`（rule、llm、manual）、`content_hash`（64 位十六进制）和 `import_job_id`。同文档非空哈希唯一。历史行三个字段均为 NULL，既有作答与缺原文失败项保留。哈希标识导入时的内容；后续人工编辑保留其导入来源。
+
+## 11. Alembic 005 标准干净文本与去重跳过计数
+
+v0.5.0 通过 Alembic `005`（`down_revision = "004"`）执行无损增量列扩展，不重建表、不改动历史行：
+
+- `documents` 新增：
+  - `canonical_text`：`TEXT`，可空，存储清洗流水线产出的标准干净 Markdown/纯文本
+  - `cleaned_at`：`DATETIME`，可空，记录最近一次完成文本清洗的 UTC 时间
+  - `cleaning_summary`：`JSON`，可空，存储 `NormalizeReport` 统计摘要（`removed_control_chars`、`stripped_header_footer_lines`、`stripped_page_number_lines`、`stitched_lines`、`detached_answers_merged`、`detached_answers_unmatched`）
+  - `duplicate_skipped_count`：`INTEGER`，`NOT NULL`，`server_default="0"`，记录导入时因 `content_hash` 去重跳过的题数
+- `import_jobs` 新增：
+  - `skipped_duplicate_count`：`INTEGER`，`NOT NULL`，`server_default="0"`，记录该任务导入过程中去重跳过的题数
+
+同步/异步导入因 `content_hash` 命中的重复题仅累加上述去重计数，**严禁**写入 `extraction_failures` 表，也不计入 `failed_count` / `failed_items_count`。

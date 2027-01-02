@@ -47,7 +47,7 @@ def test_health(client: TestClient, test_settings: Settings) -> None:
     response = client.get("/health", headers={"Origin": "http://localhost:5173"})
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "version": "0.4.1", "db": "ok"}
+    assert response.json() == {"status": "ok", "version": "0.5.0", "db": "ok"}
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
     assert "未配置模型密钥" in test_settings.log_file.read_text(encoding="utf-8")
 
@@ -257,7 +257,11 @@ def test_settings_default_database_follows_data_dir(tmp_path: Path, monkeypatch:
     monkeypatch.delenv("DATABASE_URL", raising=False)
     settings = Settings(_env_file=None, data_dir=tmp_path)
     assert settings.database_url == f"sqlite:///{(tmp_path / 'quizforge.db').as_posix()}"
-    assert len(Settings.model_fields) == 23
+    assert len(Settings.model_fields) == 27
+    assert settings.pipeline_strip_headers_footers is True
+    assert settings.pipeline_stitch_broken_lines is True
+    assert settings.pipeline_merge_detached_answers is True
+    assert settings.pipeline_header_footer_min_repeat == 3
 
 
 def test_question_patch_ignores_read_only_fields() -> None:

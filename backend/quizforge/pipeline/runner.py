@@ -2,9 +2,9 @@ import asyncio
 import json
 import re
 import unicodedata
-from math import isfinite
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from typing import Literal
 
@@ -13,10 +13,11 @@ from quizforge.domain.schemas import QuestionCandidate, RecognizedQuestion
 
 from .contracts import (
     AssetSink, BaseParser, ChunkResult, CleanedQuestion, FailedExtractionItem, LLMClientProtocol,
-    PipelineOptions, ProgressCallback, TransientExtractionError,
+    NormalizeConfig, NormalizeReport, PipelineOptions, PipelineRunResult, ProgressCallback,
+    TransientExtractionError,
 )
 from .rules import parse_rule
-from .text import NUMBER, Fragment, chunk, normalize
+from .text import NUMBER, Fragment, NormalizeOutput, chunk, normalize, normalize_document
 from .validate import validate
 
 Item = CleanedQuestion | FailedExtractionItem
@@ -27,6 +28,7 @@ class Stages:
     rule: Callable[[str], QuestionCandidate | None] = parse_rule
     validate: Callable[[object, Literal["rule", "llm"], str], Item] = validate
     normalize: Callable[[str], list[Fragment]] = normalize
+    normalize_document: Callable[[str, NormalizeConfig | None], NormalizeOutput] | None = None
     chunk: Callable[[list[Fragment], int, int], list[list[Fragment]]] = chunk
 
 
@@ -88,8 +90,9 @@ def _read_items(raw: str, parts: list[Fragment], stages: Stages) -> tuple[list[t
                 fields = candidate if isinstance(candidate, dict) else {}
                 raw_reason = fields.get("reason")
                 skip_reason = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else "模型跳过片段"
-                result = FailedExtractionItem(skip_reason, excerpt,
-                                              RecognizedQuestion.model_validate(fields))
+                result = FailedExtractionItem(
+                    skip_reason, excerpt, RecognizedQuestion.model_validate(fields),
+                )
             items.append((i if i is not None else 0, result))
             if i is not None:
                 covered.add(i)
@@ -108,13 +111,27 @@ class CleaningPipeline:
         self.parser, self.client, self.options = parser, client, options
         self.sink, self.progress, self.semaphore, self.stages = sink, progress, semaphore, stages
 
-    async def run(self, path: Path) -> None:
+    def _run_normalize(self, text: str) -> NormalizeOutput:
+        if self.stages.normalize_document is not None:
+            return self.stages.normalize_document(text, self.options.normalize_config)
+        if self.stages.normalize is normalize:
+            return normalize_document(text, self.options.normalize_config)
+        fragments = self.stages.normalize(text)
+        canonical = "\n\n".join(fragment.text for fragment in fragments if fragment.text.strip())
+        return NormalizeOutput(fragments=fragments, canonical_text=canonical, report=NormalizeReport())
+
+    async def run(self, path: Path) -> PipelineRunResult:
         await asyncio.to_thread(self.progress, "parse")
         text = await asyncio.to_thread(self.parser.parse, path)
         await asyncio.to_thread(self.progress, "normalize")
-        parts = await asyncio.to_thread(self.stages.normalize, text)
+        normalized = await asyncio.to_thread(self._run_normalize, text)
+        save_canonical = getattr(self.sink, "save_canonical", None)
+        if callable(save_canonical):
+            await asyncio.to_thread(save_canonical, normalized.canonical_text, normalized.report)
         await asyncio.to_thread(self.progress, "chunk")
-        chunks = await asyncio.to_thread(self.stages.chunk, parts, self.options.max_chars, self.options.overlap)
+        chunks = await asyncio.to_thread(
+            self.stages.chunk, normalized.fragments, self.options.max_chars, self.options.overlap
+        )
         if not chunks:
             chunks = [[Fragment("", text)]]
         await asyncio.to_thread(self.progress, "extract", len(chunks))
@@ -128,6 +145,12 @@ class CleaningPipeline:
         async with asyncio.TaskGroup() as group:
             for _ in range(min(self.options.concurrency, len(chunks))):
                 group.create_task(worker())
+
+        return PipelineRunResult(
+            canonical_text=normalized.canonical_text,
+            normalize_report=normalized.report,
+            total_chunks=len(chunks),
+        )
 
     async def extract(self, index: int, parts: list[Fragment]) -> ChunkResult:
         found: list[tuple[int, Item]] = []

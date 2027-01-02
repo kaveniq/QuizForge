@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, Response, UploadFile, status
 
 from quizforge.api.deps import DbDependency, SettingsDependency
-from quizforge.domain.enums import ExtractionFailureStatus
+from quizforge.domain.enums import CanonicalTextFormat, ExtractionFailureStatus
 from quizforge.domain.schemas import (
+    DocumentCanonicalTextResponse,
     DocumentDeleteResponse,
     ImportAccepted, ImportJobSummary,
     ExtractionFailurePage,
@@ -44,6 +47,36 @@ def document_status(document_id: int, service: ExtractionServiceDependency) -> I
 @router.get("/import-jobs/{job_id}", response_model=ImportJobSummary)
 def job_status(job_id: str, service: ExtractionServiceDependency) -> ImportJobSummary:
     return service.import_status(job_id=job_id)
+
+
+@router.get("/documents/{document_id}/canonical-text", response_model=DocumentCanonicalTextResponse)
+def get_canonical_text(
+    document_id: int,
+    service: ExtractionServiceDependency,
+    download: bool = Query(False),
+    format: CanonicalTextFormat = Query(CanonicalTextFormat.MD),
+) -> Response | DocumentCanonicalTextResponse:
+    result = service.get_canonical_text(document_id, require_available=download)
+    if not download:
+        return result
+    stem = Path(result.filename).stem or f"document_{document_id}"
+    download_name = f"{stem}.{format.value}"
+    ascii_fallback = f"document_{document_id}.{format.value}"
+    media_type = (
+        "text/markdown; charset=utf-8"
+        if format is CanonicalTextFormat.MD
+        else "text/plain; charset=utf-8"
+    )
+    return Response(
+        content=(result.canonical_text or "").encode("utf-8"),
+        media_type=media_type,
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_fallback}"; '
+                f"filename*=UTF-8''{quote(download_name)}"
+            ),
+        },
+    )
 
 
 @router.get("/banks/{bank_id}/documents", response_model=DocumentListResponse)

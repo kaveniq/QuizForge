@@ -13,15 +13,18 @@ from time import sleep
 from typing import Generic, TypeVar, cast
 
 from pydantic import BaseModel
-from sqlalchemy import Select, func, literal, or_, select, update
+from sqlalchemy import ColumnElement, Select, func, literal, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from quizforge.config import Settings
 from quizforge.domain.answer_format import read_answer, read_submission
-from quizforge.domain.enums import ExtractionFailureStatus, JudgeStatus, QuestionType
-from quizforge.domain.schemas import AssetPage, BankResponse, IssueFlagListItem, QuestionAsset, QuestionResponse, WrongRecord
+from quizforge.domain.enums import DocumentStatus, ExtractionFailureStatus, JudgeStatus, QuestionType
+from quizforge.domain.schemas import (
+    AssetPage, BankResponse, DocumentResponse, IssueFlagListItem, QuestionAsset, QuestionResponse,
+    WrongRecord,
+)
 from quizforge.persistence.database import Base
 from quizforge.persistence.models import (
     AnswerRecord, Bank, Document, ExtractionFailureRecord, IssueFlag, Question,
@@ -152,15 +155,56 @@ class DocumentRepository(_Repository[Document]):
             select(Document).where(Document.file_hash == file_hash).order_by(Document.id)
         )
 
+    def _has_canonical_text_expr(self) -> ColumnElement[bool]:
+        return func.length(func.trim(func.coalesce(Document.canonical_text, ""), " \t\n\r")) > 0
+
+    def _summary_query(
+        self,
+    ) -> Select[tuple[int, int, str, DocumentStatus, int, int, int, bool, datetime]]:
+        return select(
+            Document.id,
+            Document.bank_id,
+            Document.filename,
+            Document.status,
+            Document.question_count,
+            Document.failed_count,
+            Document.duplicate_skipped_count.label("skipped_duplicate_count"),
+            self._has_canonical_text_expr().label("has_canonical_text"),
+            Document.created_at,
+        )
+
     def list(
         self, bank_id: int, skip: int = 0, limit: int = 20
-    ) -> tuple[list[Document], int]:
+    ) -> tuple[builtins.list[Document], int]:
         query = select(Document).where(Document.bank_id == bank_id)
         total = self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
         rows = self.session.scalars(
-            query.order_by(Document.created_at.desc(), Document.id.desc()).offset(skip).limit(limit)
+            query.options(defer(Document.canonical_text))
+            .order_by(Document.created_at.desc(), Document.id.desc())
+            .offset(skip)
+            .limit(limit)
         )
         return list(rows), total
+
+    def list_summaries(
+        self, bank_id: int, skip: int = 0, limit: int = 20
+    ) -> tuple[builtins.list[DocumentResponse], int]:
+        base = select(Document.id).where(Document.bank_id == bank_id)
+        total = self.session.scalar(select(func.count()).select_from(base.subquery())) or 0
+        rows = self.session.execute(
+            self._summary_query()
+            .where(Document.bank_id == bank_id)
+            .order_by(Document.created_at.desc(), Document.id.desc())
+            .offset(skip)
+            .limit(limit)
+        ).mappings()
+        return [DocumentResponse.model_validate(row) for row in rows], total
+
+    def get_summary(self, document_id: int) -> DocumentResponse | None:
+        row = self.session.execute(
+            self._summary_query().where(Document.id == document_id)
+        ).mappings().one_or_none()
+        return DocumentResponse.model_validate(row) if row is not None else None
 
     def delete(self, document: Document) -> CascadeDeletion:
         details = self._cascade_details(select(Document.id).where(Document.id == document.id))

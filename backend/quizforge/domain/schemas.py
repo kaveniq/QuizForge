@@ -84,6 +84,24 @@ class ExtractionFailure(BaseModel):
     excerpt: str
 
 
+class CleaningSummary(BaseModel):
+    removed_control_chars: int = 0
+    stripped_header_footer_lines: int = 0
+    stripped_page_number_lines: int = 0
+    stitched_lines: int = 0
+    detached_answers_merged: int = 0
+    detached_answers_unmatched: int = 0
+
+
+class DocumentCanonicalTextResponse(BaseModel):
+    document_id: int
+    filename: str
+    has_canonical_text: bool
+    canonical_text: str | None = None
+    cleaned_at: UTCDateTime | None = None
+    cleaning_summary: CleaningSummary | None = None
+
+
 class DocumentSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -92,6 +110,8 @@ class DocumentSummary(BaseModel):
     status: DocumentStatus
     question_count: int
     failed_count: int
+    skipped_duplicate_count: int = 0
+    has_canonical_text: bool = False
     created_at: UTCDateTime
 
 
@@ -123,6 +143,8 @@ class ImportJobSummary(BaseModel):
     llm_extracted_count: int
     created_questions_count: int
     failed_items_count: int
+    skipped_duplicate_count: int = 0
+    has_canonical_text: bool = False
     error_message: str | None
 
 

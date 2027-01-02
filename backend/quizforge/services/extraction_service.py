@@ -22,6 +22,8 @@ from quizforge.config import Settings
 from quizforge.domain.answer_format import read_answer, store_answer
 from quizforge.domain.enums import DocumentStatus, ExtractionFailureStatus, QuestionType
 from quizforge.domain.schemas import (
+    CleaningSummary,
+    DocumentCanonicalTextResponse,
     ImportAccepted, ImportJobSummary,
     DocumentDeleteResponse,
     DocumentImportResponse,
@@ -46,11 +48,12 @@ from quizforge.domain.validators import (
 )
 from quizforge.errors import ErrorCode, QuizForgeError
 from quizforge.ingestion.base_parser import ParserRegistry
-from quizforge.ingestion.chunker import chunk_text
 from quizforge.ingestion.docx_parser import DocxParser
 from quizforge.ingestion.llm_client import LLMClient, OpenAICompatibleClient
 from quizforge.persistence.import_jobs import get_job, latest_jobs
-from quizforge.persistence.models import Bank, Document, ExtractionFailureRecord, ImportJob, Question
+from quizforge.persistence.models import Bank, Document, ExtractionFailureRecord, ImportJob, Question, utc_now
+from quizforge.pipeline.contracts import NormalizeConfig
+from quizforge.pipeline.text import Fragment, chunk as chunk_fragments, normalize_document
 from quizforge.pipeline.validate import content_hash
 from quizforge.services.import_manager import ImportManager
 from quizforge.persistence.repositories import (
@@ -243,6 +246,45 @@ class ExtractionService:
     def import_status(self, *, document_id: int | None = None, job_id: str | None = None) -> ImportJobSummary:
         return get_job(self._session, document_id=document_id, job_id=job_id)
 
+    def get_canonical_text(
+        self, document_id: int, *, require_available: bool = False,
+    ) -> DocumentCanonicalTextResponse:
+        try:
+            document = self._documents.get(document_id)
+            if document is None:
+                raise self._document_not_found(document_id)
+            has_text = document.has_canonical_text
+            if require_available and not has_text:
+                raise QuizForgeError(
+                    ErrorCode.DOCUMENT_NOT_FOUND,
+                    "该文档暂无可用的标准干净文本",
+                    detail={"document_id": document_id},
+                )
+            summary = (
+                CleaningSummary.model_validate(document.cleaning_summary)
+                if document.cleaning_summary is not None
+                else None
+            )
+            return DocumentCanonicalTextResponse(
+                document_id=document.id,
+                filename=document.filename,
+                has_canonical_text=has_text,
+                canonical_text=document.canonical_text if has_text else None,
+                cleaned_at=document.cleaned_at,
+                cleaning_summary=summary,
+            )
+        except Exception:
+            self._session.rollback()
+            raise
+
+    def _normalize_config(self) -> NormalizeConfig:
+        return NormalizeConfig(
+            strip_headers_footers=self._settings.pipeline_strip_headers_footers,
+            stitch_broken_lines=self._settings.pipeline_stitch_broken_lines,
+            merge_detached_answers=self._settings.pipeline_merge_detached_answers,
+            header_footer_min_repeat=self._settings.pipeline_header_footer_min_repeat,
+        )
+
     def import_document(self, bank_id: int, filename: str, content: bytes) -> DocumentImportResponse:
         started_at = perf_counter()
         saved_path: Path | None = None
@@ -273,7 +315,12 @@ class ExtractionService:
                     staged_path = Path(staging) / f"0_{filename}"
                     staged_path.write_bytes(content)
                     text = parser.parse(staged_path)
-                questions, failures = self._execute_extraction(text)
+                normalized = normalize_document(text, self._normalize_config())
+                cleaned_text = normalized.canonical_text if normalized.canonical_text.strip() else None
+                questions, failures, skipped_duplicates = self._execute_extraction(
+                    cleaned_text or text,
+                    fragments=normalized.fragments,
+                )
 
                 document = self._documents.create_for_import(bank_id, filename, file_hash)
                 if document is None:
@@ -286,6 +333,10 @@ class ExtractionService:
                     saved_path = path
                     upload.write(content)
                 document.file_path = path.relative_to(uploads.parent).as_posix()
+                document.canonical_text = cleaned_text
+                document.cleaned_at = utc_now()
+                document.cleaning_summary = normalized.report.to_dict()
+                document.duplicate_skipped_count = skipped_duplicates
 
                 if not questions and not failures:
                     failures.append(_CapturedFailure(
@@ -357,7 +408,7 @@ class ExtractionService:
     def list_documents(self, bank_id: int, skip: int = 0, limit: int = 20) -> DocumentListResponse:
         try:
             self._require_bank(bank_id)
-            items, total = self._documents.list(bank_id, skip=skip, limit=limit)
+            items, total = self._documents.list_summaries(bank_id, skip=skip, limit=limit)
             counts = self._failures.counts(item.id for item in items)
             jobs = latest_jobs(self._session, (item.id for item in items))
             return DocumentListResponse(
@@ -378,7 +429,7 @@ class ExtractionService:
         status: ExtractionFailureStatus | None = None,
     ) -> ExtractionFailurePage:
         try:
-            document = self._documents.get(document_id)
+            document = self._documents.get_summary(document_id)
             if document is None:
                 raise self._document_not_found(document_id)
             counts = self._failures.counts([document_id]).get(document_id, (0, 0))
@@ -502,7 +553,7 @@ class ExtractionService:
             return skipped
 
         try:
-            questions, errors = self._execute_extraction(source, distinguish_types=True)
+            questions, errors, _ = self._execute_extraction(source, distinguish_types=True)
             reason = "；".join(dict.fromkeys(item.reason for item in errors)) or _NO_VALID_QUESTIONS
         except QuizForgeError as error:
             if error.code not in (ErrorCode.LLM_UPSTREAM_ERROR, ErrorCode.LLM_TIMEOUT):
@@ -563,15 +614,20 @@ class ExtractionService:
 
     @staticmethod
     def _document_summary(
-        document: Document, counts: tuple[int, int], job: ImportJobSummary | None = None,
+        document: Document | DocumentResponse, counts: tuple[int, int], job: ImportJobSummary | None = None,
     ) -> DocumentRecoverySummary:
         total, recovered = counts
+        base = (
+            document
+            if isinstance(document, DocumentResponse)
+            else DocumentResponse.model_validate(document)
+        )
         return DocumentRecoverySummary(
-            **DocumentResponse.model_validate(document).model_dump(),
+            **base.model_dump(),
             latest_import_job=job,
             pending_count=total - recovered,
             recovered_count=recovered,
-            unavailable_count=max(document.failed_count - total, 0),
+            unavailable_count=max(base.failed_count - total, 0),
         )
 
     @staticmethod
@@ -628,24 +684,34 @@ class ExtractionService:
         return DocumentDeleteResponse(deleted=True, deleted_questions=cascade.deleted_questions)
 
     def _execute_extraction(
-        self, text: str, *, distinguish_types: bool = False,
-    ) -> tuple[list[Question], list[_CapturedFailure]]:
+        self,
+        text: str,
+        *,
+        distinguish_types: bool = False,
+        fragments: list[Fragment] | None = None,
+    ) -> tuple[list[Question], list[_CapturedFailure], int]:
         questions: list[Question] = []
         report: list[_CapturedFailure] = []
-        seen: set[tuple[QuestionType | None, str]] = set()
-        chunks = chunk_text(text, self._settings.extract_chunk_chars, self._settings.extract_chunk_overlap)
+        seen_hashes: set[str] = set()
+        skipped_duplicates = 0
+        items = (
+            fragments
+            if fragments is not None
+            else normalize_document(text, self._normalize_config()).fragments
+        )
+        if not items and text.strip():
+            items = [Fragment(text.strip(), text)]
+        batches = chunk_fragments(items, self._settings.extract_chunk_chars, 0)
+        chunks = ["\n\n".join(fragment.text for fragment in batch) for batch in batches]
         for chunk in chunks:
             candidates, failures = self._extract_chunk(chunk)
             report.extend(failures)
             for candidate in candidates:
-                stem_key = (candidate.type if distinguish_types else None, _stem_key(candidate.stem))
-                if stem_key in seen:
-                    report.append(_capture_failure(
-                        chunk, candidate.model_dump(mode="json"), "duplicate",
-                        candidate.stem[:_REPORT_EXCERPT_LENGTH],
-                    ))
+                digest = content_hash(candidate.type, candidate.stem, candidate.answer)
+                if digest in seen_hashes:
+                    skipped_duplicates += 1
                     continue
-                seen.add(stem_key)
+                seen_hashes.add(digest)
                 questions.append(Question(
                     order_index=len(questions) + 1,
                     question_no=candidate.question_no,
@@ -657,8 +723,9 @@ class ExtractionService:
                     key_points=candidate.key_points,
                     review_status=resolve_review_status(candidate.answer, edited=False),
                     source_excerpt=_source_excerpt(chunk, candidate.question_no, candidate.stem),
+                    content_hash=digest,
                 ))
-        return questions, report
+        return questions, report, skipped_duplicates
 
     def _extract_chunk(self, chunk: str) -> tuple[list[QuestionCandidate], list[_CapturedFailure]]:
         validation_error: str | None = None

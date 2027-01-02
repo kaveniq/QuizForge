@@ -425,15 +425,14 @@ def test_normalize_drops_headers_page_numbers_and_keeps_originals() -> None:
     assert fragments[1].text.startswith("2. 第二题")
 
 
-def test_chunk_packs_whole_questions_and_splits_oversized_ones_with_overlap() -> None:
+def test_chunk_packs_whole_questions_even_when_one_exceeds_the_budget() -> None:
     small = normalize("1. 甲乙丙\n2. 丁戊己\n3. 庚辛壬")
     packed = chunk(small, 30, 5)
     assert [[f.text for f in c] for c in packed] == [["1. 甲乙丙", "2. 丁戊己", "3. 庚辛壬"]]
 
     big = normalize("1. " + "长" * 50)
     windows = chunk(big, 20, 5)
-    assert len(windows) >= 3
-    assert all(len(w) == 1 and len(w[0].text) <= 20 for w in windows)
+    assert windows == [big]
     with pytest.raises(ValueError):
         chunk(small, 5, 5)
 

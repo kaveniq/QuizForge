@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from docx import Document as WordDocument
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
@@ -103,3 +104,36 @@ def test_app(test_settings: Settings, db_engine: Engine) -> FastAPI:
 def client(test_app: FastAPI) -> Iterator[TestClient]:
     with TestClient(test_app, raise_server_exceptions=False) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def dirty_exam(tmp_path: Path) -> Path:
+    """FR-02/04/05. A mixed-layout exam, with page furniture copied into its body."""
+    doc = WordDocument()
+    doc.sections[0].header.paragraphs[0].text = "真实页眉"
+    doc.sections[0].footer.paragraphs[0].text = "真实页脚"
+    doc.add_paragraph("学院内部资料")
+    doc.add_paragraph("- 3 -")
+    doc.add_paragraph("单选题")
+    doc.add_paragraph("第１题：选择\u200b协\ufeff议\x7f")
+    doc.add_paragraph("的英文名称？")
+    doc.add_paragraph("Ａ、")
+    doc.add_paragraph("proto-")
+    doc.add_paragraph("col")
+    doc.add_paragraph("Ｂ、\u3000route")
+    doc.add_paragraph("学院内部资料")
+    doc.add_paragraph("第 3 页 共 15 页")
+    table = doc.add_table(rows=2, cols=3)
+    table.cell(0, 0).merge(table.cell(1, 0)).text = "（２）选择蓝色？"
+    table.cell(0, 1).merge(table.cell(0, 2)).text = "A. 红"
+    table.cell(1, 1).merge(table.cell(1, 2)).text = "B. 蓝"
+    doc.add_paragraph("学院内部资料")
+    doc.add_paragraph("Page 2 of 10")
+    doc.add_paragraph("3、雪是___1___色。")
+    doc.add_paragraph("参考答案：")
+    # Answers deliberately appear in a different order from their questions.
+    doc.add_paragraph("3. 白")
+    doc.add_paragraph("1.A 2.B")
+    path = tmp_path / "课堂 练习.docx"
+    doc.save(path)
+    return path

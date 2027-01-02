@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -17,7 +19,7 @@ from quizforge.domain.enums import QuestionType
 from quizforge.init_db import upgrade_database
 from quizforge.persistence.database import create_database_engine, create_session_factory
 from quizforge.persistence.models import (
-    AnswerRecord, Document, ExtractionFailureRecord, ImportJob, Question, verify_application_schema,
+    AnswerRecord, ExtractionFailureRecord, Question, verify_application_schema,
 )
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "quizforge" / "persistence" / "migrations"
@@ -46,7 +48,10 @@ def _revision(engine: Engine) -> str | None:
 def legacy_003(tmp_path: Path) -> Engine:
     """A database at revision 003 holding v0.3.0-era rows, including a no-excerpt failure."""
     engine = create_database_engine(f"sqlite:///{(tmp_path / 'legacy-003.db').as_posix()}")
+    _upgrade(engine, "001")
+    assert _revision(engine) == "001"
     _upgrade(engine, "002")
+    assert _revision(engine) == "002"
     file_hash = sha256(b"legacy-v030").hexdigest()
     with engine.begin() as c:
         c.execute(text("INSERT INTO banks (name, created_at, updated_at) VALUES ('旧库', :n, :n)"), {"n": NOW})
@@ -121,22 +126,20 @@ def test_upgrade_003_to_004_keeps_legacy_rows_readable_and_adds_new_schema(legac
         assert failure is not None
         assert (failure.reason, failure.excerpt, failure.source_excerpt) == ("无原文失败", "摘要", None)
 
-        document = session.scalar(select(Document))
-        assert document is not None and (document.question_count, document.failed_count) == (2, 1)
-        assert session.scalar(select(ImportJob)) is None  # no fake job for historical documents
+        assert session.execute(text("SELECT question_count, failed_count FROM documents")).one() == (2, 1)
+        assert session.scalar(text("SELECT count(*) FROM import_jobs")) == 0
 
-    verify_application_schema(engine)
     engine.dispose()
 
 
-def test_full_chain_002_to_004_in_one_step_and_upgrade_is_idempotent(tmp_path: Path) -> None:
+def test_full_chain_002_to_head_in_one_step_and_upgrade_is_idempotent(tmp_path: Path) -> None:
     engine = create_database_engine(f"sqlite:///{(tmp_path / 'chain.db').as_posix()}")
     _upgrade(engine, "002")
 
     upgrade_database(engine)
-    assert _revision(engine) == "004"
+    assert _revision(engine) == "005"
     upgrade_database(engine)  # running init twice must be a no-op
-    assert _revision(engine) == "004"
+    assert _revision(engine) == "005"
     verify_application_schema(engine)
     engine.dispose()
 
@@ -145,11 +148,10 @@ def test_004_constraints_behave_on_migrated_database(legacy_003: Engine) -> None
     engine = legacy_003
     _upgrade(engine, "004")
     with create_session_factory(engine)() as session:
-        session.add(ImportJob(job_id="job-1", document_id=1))
-        session.flush()
-        job = session.get(ImportJob, "job-1")
-        assert job is not None
-        assert (job.status, job.stage, job.total_chunks, job.created_questions_count) == ("queued", "queued", 0, 0)
+        insert_job = text("INSERT INTO import_jobs(job_id, document_id, created_at) VALUES (:id, 1, CURRENT_TIMESTAMP)")
+        session.execute(insert_job, {"id": "job-1"})
+        job = session.execute(text("SELECT status, stage, total_chunks, created_questions_count FROM import_jobs")).one()
+        assert job == ("queued", "queued", 0, 0)
 
         def question(order: int, digest: str | None) -> Question:
             return Question(
@@ -166,23 +168,23 @@ def test_004_constraints_behave_on_migrated_database(legacy_003: Engine) -> None
         session.rollback()
 
     with create_session_factory(engine)() as session:
-        session.add(ImportJob(job_id="job-2", document_id=1))
+        session.execute(insert_job, {"id": "job-2"})
         session.add(Question(
             document_id=1, order_index=20, type=QuestionType.SINGLE, stem="挂靠任务的题", answer="A",
             analysis="", import_job_id="job-2",
         ))
         session.commit()
         # Deleting a job keeps the question (ON DELETE SET NULL) ...
-        session.delete(session.get(ImportJob, "job-2"))
+        session.execute(text("DELETE FROM import_jobs WHERE job_id='job-2'"))
         session.commit()
         kept = session.scalar(select(Question).where(Question.stem == "挂靠任务的题"))
         assert kept is not None and kept.import_job_id is None
         # ... while deleting the document cascades to its jobs.
-        session.add(ImportJob(job_id="job-3", document_id=1))
+        session.execute(insert_job, {"id": "job-3"})
         session.commit()
-        session.delete(session.get(Document, 1))
+        session.execute(text("DELETE FROM documents WHERE id=1"))
         session.commit()
-        assert session.scalar(select(ImportJob)) is None
+        assert session.scalar(text("SELECT count(*) FROM import_jobs")) == 0
     engine.dispose()
 
 
@@ -194,3 +196,53 @@ def test_004_downgrade_is_deliberately_unsupported(legacy_003: Engine) -> None:
         command.downgrade(config, "003")
     assert _revision(legacy_003) == "004"
     legacy_003.dispose()
+
+
+def test_005_on_sqlite_backup_preserves_every_v040_column_and_row(legacy_003: Engine, tmp_path: Path) -> None:
+    """NFR-03/08: fixture upgrades from base via 001–003; snapshot a populated 004."""
+    _upgrade(legacy_003, "004")
+    with legacy_003.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO import_jobs(job_id,document_id,created_at,status,stage,total_chunks,completed_chunks,"
+            "created_questions_count,rule_extracted_count,failed_items_count) "
+            "VALUES ('historical',1,:now,'partial','finished',2,2,2,2,1)"
+        ), {"now": NOW})
+        conn.execute(text(
+            "UPDATE questions SET import_job_id='historical', extraction_source='rule', content_hash=:digest "
+            "WHERE id=1"
+        ), {"digest": "c" * 64})
+    assert legacy_003.url.database
+    copy_path = tmp_path / "isolated-004-backup.db"
+    with closing(sqlite3.connect(legacy_003.url.database)) as old, closing(sqlite3.connect(copy_path)) as snapshot:
+        old.backup(snapshot)
+    migrated = create_database_engine(f"sqlite:///{copy_path.as_posix()}")
+    try:
+        upgrade_database(migrated)
+        assert _revision(migrated) == "005" and _revision(legacy_003) == "004"
+        verify_application_schema(migrated)
+        with legacy_003.connect() as old, migrated.connect() as new:
+            tables = set(inspect(legacy_003).get_table_names()) - {"alembic_version"}
+            for table in sorted(tables):
+                before = old.exec_driver_sql(f'SELECT * FROM "{table}" ORDER BY rowid')
+                columns = ", ".join(f'"{name}"' for name in before.keys())
+                assert new.exec_driver_sql(f'SELECT {columns} FROM "{table}" ORDER BY rowid').all() == before.all()
+            assert new.exec_driver_sql(
+                "SELECT canonical_text,cleaned_at,cleaning_summary,duplicate_skipped_count FROM documents"
+            ).one() == (None, None, None, 0)
+            assert new.exec_driver_sql("SELECT skipped_duplicate_count FROM import_jobs").scalar_one() == 0
+            assert new.exec_driver_sql("PRAGMA integrity_check").scalar_one() == "ok"
+            assert new.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+        added = {}
+        for table in tables:
+            old_columns = {col["name"] for col in inspect(legacy_003).get_columns(table)}
+            for col in inspect(migrated).get_columns(table):
+                if col["name"] not in old_columns:
+                    added[table, col["name"]] = col
+        assert set(added) == {
+            ("documents", "canonical_text"), ("documents", "cleaned_at"), ("documents", "cleaning_summary"),
+            ("documents", "duplicate_skipped_count"), ("import_jobs", "skipped_duplicate_count"),
+        }
+        assert all(col["nullable"] or col["default"] is not None for col in added.values())
+    finally:
+        migrated.dispose()
+        legacy_003.dispose()

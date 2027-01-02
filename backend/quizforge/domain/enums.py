@@ -40,3 +40,8 @@ class DocumentStatus(str, Enum):
 class ExtractionFailureStatus(str, Enum):
     PENDING = "pending"
     RECOVERED = "recovered"
+
+
+class CanonicalTextFormat(str, Enum):
+    MD = "md"
+    TXT = "txt"
