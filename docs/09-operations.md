@@ -22,7 +22,11 @@
 | `LLM_MAX_RETRIES` | 否 | `1` | 结构校验失败后的重试次数 |
 | `LLM_TEMPERATURE` | 否 | `0.1` | 抽取温度，不得高于 0.3 |
 | `EXTRACT_CHUNK_CHARS` | 否 | `6000` | 单块字符上限 |
-| `EXTRACT_CHUNK_OVERLAP` | 否 | `200` | 相邻块重叠字符数 |
+| `EXTRACT_CHUNK_OVERLAP` | 否 | `200` | 相邻块重叠字符数（兼容保留；流水线按题原子切块零重叠） |
+| `PIPELINE_STRIP_HEADERS_FOOTERS` | 否 | `true` | 是否剔除高频重复页眉/页脚/水印与孤立页码行 |
+| `PIPELINE_STITCH_BROKEN_LINES` | 否 | `true` | 是否智能缝合 PDF 转 Word 断行与选项/单词劈断 |
+| `PIPELINE_MERGE_DETACHED_ANSWERS` | 否 | `true` | 是否自动识别并对齐文末/章节末集中参考答案区 |
+| `PIPELINE_HEADER_FOOTER_MIN_REPEAT` | 否 | `3` | 判定页眉/页脚/水印的最少重复行次数（至少 2） |
 | `EXTRACTION_MODEL` | 否 | 空 | 提取专用模型，空值沿用 LLM_MODEL |
 | `EXTRACTION_MAX_CONCURRENCY` | 否 | 4 | 本实例同时进行的模型提取调用上限，至少 1 |
 | `EXTRACTION_RULE_FIRST` | 否 | true | 优先规则提取 |

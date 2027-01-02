@@ -93,7 +93,14 @@
 
 ### GET `/api/v1/documents/{document_id}/import-status` 与 GET `/api/v1/import-jobs/{job_id}`
 
-返回同一任务摘要。字段为 `document_id`、`job_id`、`status`、`stage`、`total_chunks`、`completed_chunks`、`rule_extracted_count`、`llm_extracted_count`、`created_questions_count`、`failed_items_count`、`error_message`。状态为 queued、running、success、partial 或 failed。阶段为 queued、parse、normalize、chunk、extract、validate、finished。计数从零开始，规则与模型计数为各自实际入库题数。未知任务或历史文档没有任务时返回 404 IMPORT_JOB_NOT_FOUND。文档列表及失败页文档摘要增加 `latest_import_job`，历史文档为 null。
+返回同一任务摘要。字段为 `document_id`、`job_id`、`status`、`stage`、`total_chunks`、`completed_chunks`、`rule_extracted_count`、`llm_extracted_count`、`created_questions_count`、`failed_items_count`、`skipped_duplicate_count`、`has_canonical_text`、`error_message`。状态为 queued、running、success、partial 或 failed。阶段为 queued、parse、normalize、chunk、extract、validate、finished。计数从零开始，规则与模型计数为各自实际入库题数，`skipped_duplicate_count` 仅统计 `content_hash` 去重跳过条数（不写入失败明细）。未知任务或历史文档没有任务时返回 404 IMPORT_JOB_NOT_FOUND。文档列表及失败页文档摘要增加 `latest_import_job`（历史文档为 null）、`skipped_duplicate_count` 与 `has_canonical_text`（bool）。
+
+### GET `/api/v1/documents/{document_id}/canonical-text`
+
+查询参数：`download`（bool，默认 `false`）、`format`（`md` 或 `txt`，默认 `md`）。
+- 文档不存在返回 `404 DOCUMENT_NOT_FOUND`。
+- `download=false`（默认）：返回 `200` JSON，包含 `document_id`、`filename`、`has_canonical_text`、`canonical_text`、`cleaned_at`、`cleaning_summary`。历史未清洗文档返回 `has_canonical_text: false` 且 `canonical_text: null`。
+- `download=true`：若文档存在标准干净文本，返回文件下载响应（`Content-Disposition: attachment; filename="..."; filename*=UTF-8''...`，`format=md` 为 `text/markdown; charset=utf-8`，`format=txt` 为 `text/plain; charset=utf-8`）；若无干净文本返回 `404 DOCUMENT_NOT_FOUND`。
 
 ### GET `/api/v1/assets/questions`
 
@@ -227,7 +234,7 @@ v0.3.0 扩展：填空的 `user_answer` 为有序字符串数组，数量须等�
 
 ### GET `/health`
 
-响应 `200`：`{ "status": "ok", "version": "0.4.1", "db": "ok" }`
+响应 `200`：`{ "status": "ok", "version": "0.5.0", "db": "ok" }`
 
 ## 8. 实现约束
 
