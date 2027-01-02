@@ -14,11 +14,12 @@ from sqlalchemy.orm import Session
 from quizforge.config import Settings
 from quizforge.domain.enums import DocumentStatus, QuestionType, ReviewStatus
 from quizforge.errors import ErrorCode, QuizForgeError
-from quizforge.persistence.models import Document, Question
+from quizforge.persistence.models import Document, ExtractionFailureRecord, Question
 from quizforge.persistence.repositories import DocumentRepository
 from quizforge.services.bank_service import BankService
 from quizforge.services.extraction_service import ExtractionService
 from tests.conftest import DEFAULT_EXTRACTION, FakeLLMClient
+from tests.helpers import make_docx
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 BACKUP_PREFIX = "quizforge-"
@@ -258,7 +259,7 @@ def test_llm_failure_rolls_back_document_and_upload_file(
 # ---------------------------------------------------------------------------
 # Dedupe, filename sanitization, backup, list, delete
 # ---------------------------------------------------------------------------
-def test_duplicate_stems_recorded_in_report(
+def test_duplicate_content_counted_separately_from_failures(
     db_session: Session, test_settings: Settings, fake_llm_client: FakeLLMClient
 ) -> None:
     duplicate_stem = "下列哪个是水果？"
@@ -292,7 +293,19 @@ def test_duplicate_stems_recorded_in_report(
     result = service.import_document(bank_id, "dup.docx", _docx_bytes("duplicate_questions.docx"))
 
     assert result.document.question_count == 1
-    assert any(item.reason == "duplicate" for item in result.report)
+    assert result.document.skipped_duplicate_count == 1
+    assert result.document.failed_count == 0 and result.report == []
+    assert _count(db_session, ExtractionFailureRecord) == 0
+
+
+def test_sync_import_sends_whole_questions_without_overlap(
+    db_session: Session, test_settings: Settings, fake_llm_client: FakeLLMClient,
+) -> None:
+    settings = test_settings.model_copy(update={"extract_chunk_chars": 24, "extract_chunk_overlap": 5})
+    service = _service(db_session, settings, fake_llm_client)
+    questions = [f"{i}. 单独核对这里的每一道完整题目{i}。" for i in range(1, 4)]
+    service.import_document(_bank_id(db_session, settings), "atomic.docx", make_docx(questions))
+    assert [text.strip() for text, _ in fake_llm_client.calls] == questions
 
 
 def test_malicious_filename_sanitized(
