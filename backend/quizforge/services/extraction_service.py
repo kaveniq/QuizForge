@@ -48,13 +48,12 @@ from quizforge.domain.validators import (
 )
 from quizforge.errors import ErrorCode, QuizForgeError
 from quizforge.ingestion.base_parser import ParserRegistry
-from quizforge.ingestion.chunker import chunk_text
 from quizforge.ingestion.docx_parser import DocxParser
 from quizforge.ingestion.llm_client import LLMClient, OpenAICompatibleClient
 from quizforge.persistence.import_jobs import get_job, latest_jobs
 from quizforge.persistence.models import Bank, Document, ExtractionFailureRecord, ImportJob, Question, utc_now
 from quizforge.pipeline.contracts import NormalizeConfig
-from quizforge.pipeline.text import normalize_document
+from quizforge.pipeline.text import Fragment, chunk as chunk_fragments, normalize_document
 from quizforge.pipeline.validate import content_hash
 from quizforge.services.import_manager import ImportManager
 from quizforge.persistence.repositories import (
@@ -319,7 +318,8 @@ class ExtractionService:
                 normalized = normalize_document(text, self._normalize_config())
                 cleaned_text = normalized.canonical_text if normalized.canonical_text.strip() else None
                 questions, failures, skipped_duplicates = self._execute_extraction(
-                    cleaned_text or text
+                    cleaned_text or text,
+                    fragments=normalized.fragments,
                 )
 
                 document = self._documents.create_for_import(bank_id, filename, file_hash)
@@ -679,13 +679,25 @@ class ExtractionService:
         return DocumentDeleteResponse(deleted=True, deleted_questions=cascade.deleted_questions)
 
     def _execute_extraction(
-        self, text: str, *, distinguish_types: bool = False,
+        self,
+        text: str,
+        *,
+        distinguish_types: bool = False,
+        fragments: list[Fragment] | None = None,
     ) -> tuple[list[Question], list[_CapturedFailure], int]:
         questions: list[Question] = []
         report: list[_CapturedFailure] = []
         seen_hashes: set[str] = set()
         skipped_duplicates = 0
-        chunks = chunk_text(text, self._settings.extract_chunk_chars, self._settings.extract_chunk_overlap)
+        items = (
+            fragments
+            if fragments is not None
+            else normalize_document(text, self._normalize_config()).fragments
+        )
+        if not items and text.strip():
+            items = [Fragment(text.strip(), text)]
+        batches = chunk_fragments(items, self._settings.extract_chunk_chars, 0)
+        chunks = ["\n\n".join(fragment.text for fragment in batch) for batch in batches]
         for chunk in chunks:
             candidates, failures = self._extract_chunk(chunk)
             report.extend(failures)

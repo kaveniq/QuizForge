@@ -71,6 +71,21 @@ DETACHED_ANSWER_HEADER_RE = re.compile(
     r"(?:参考|正确|标准)?答案(?:汇总|部分|及解析|与解析)?|试题答案)"
     r"[：:。]?(?:\s*[（(][^（）()]*[）)])?$"
 )
+INLINE_DETACHED_ANSWER_PREFIX_RE = re.compile(
+    r"^(?:[一二三四五六七八九十]+[、.\s]*)?"
+    r"(?:【(?:参考|正确|标准)?答案(?:汇总|部分|及解析|与解析)?】\s*[：:]?|"
+    r"(?:参考|正确|标准)?答案(?:汇总|部分|及解析|与解析)?\s*[：:]|"
+    r"试题答案\s*[：:]?)\s*"
+)
+BARE_CONTINUATION_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"[（(【\[]\s*[A-H]\s*[）)】\]]"
+    r"|[A-H]\s*[.．、)）]"
+    r"|第\s*\d+\s*题\s*[.．、:：]?"
+    r"|[（(【\[]\s*\d+\s*[）)】\]]\s*[.．、:：]?"
+    r"|\d+\s*[.．、)）]"
+    r")$"
+)
 PURE_TRAILING_RANGE_RE = re.compile(
     r"^(?:\d+\s*[-~—–～]\s*\d+\s*[.．、:：\s]\s*[A-Ha-h√×对错是否TFtf\s,，、;；/]+)+$"
 )
@@ -103,7 +118,6 @@ _TRAILING_PAREN_ANALYSIS_RE = re.compile(
 _INLINE_ANALYSIS_SPLIT_RE = re.compile(
     r"\s*(?:【(?:答案|参考)?解析】|(?:答案|参考)?解析\s*[：:])\s*"
 )
-_HEADER_FOOTER_MAX_LEN = 80
 
 
 @dataclass
@@ -170,8 +184,25 @@ def _header_footer_key(line: str) -> str:
     return " ".join(key.split()).casefold()
 
 
+def _split_inline_detached_answer_line(text: str) -> tuple[str, str] | None:
+    """Detect a detached-answer header with compact inline answers on the same line (e.g. '参考答案：2.B 1.A')."""
+    match = INLINE_DETACHED_ANSWER_PREFIX_RE.match(text)
+    if not match:
+        return None
+    rest = text[match.end():].strip()
+    if not rest:
+        return None
+    if _RANGE_ENTRY_RE.search(rest):
+        return text[:match.end()].strip(), rest
+    if len(list(_INLINE_ANSWER_ITEM_RE.finditer(rest))) >= 2:
+        return text[:match.end()].strip(), rest
+    return None
+
+
 def _is_detached_answer_header_at(lines: list[CleaningLine], index: int) -> bool:
     text = lines[index].text
+    if _split_inline_detached_answer_line(text) is not None:
+        return True
     if not DETACHED_ANSWER_HEADER_RE.fullmatch(text):
         return False
     # A standalone "答案：" immediately before a single non-numbered answer token belongs to the question above.
@@ -217,23 +248,26 @@ class StripHeadersFootersRule:
         if not context.config.strip_headers_footers:
             return
 
-        # Pass 1: strip isolated page number lines.
+        # Pass 1: strip isolated page number lines without dropping numeric options or answers.
         without_pages: list[CleaningLine] = []
         for item in context.lines:
             prev_text = without_pages[-1].text if without_pages else ""
-            is_answer_continuation = prev_text.endswith(("答案：", "答案:", "解析：", "解析:"))
+            is_numeric_continuation = (
+                bool(BARE_CONTINUATION_PREFIX_RE.fullmatch(prev_text))
+                or prev_text.endswith(("答案：", "答案:", "解析：", "解析:", "：", ":"))
+            )
             if PAGE_NUMBER_RE.fullmatch(item.text) or (
-                PURE_DIGITS_RE.fullmatch(item.text) and not is_answer_continuation
+                PURE_DIGITS_RE.fullmatch(item.text) and not is_numeric_continuation
             ):
                 context.stripped_page_number_lines += 1
                 continue
             without_pages.append(item)
 
-        # Pass 2: strip repeated short header/footer/watermark lines.
+        # Pass 2: strip repeated unprotected header/footer/watermark lines.
         min_repeat = max(context.config.header_footer_min_repeat, 2)
         counts: Counter[str] = Counter()
         for item in without_pages:
-            if len(item.text) <= _HEADER_FOOTER_MAX_LEN and not _is_protected_from_header_footer(item.text):
+            if not _is_protected_from_header_footer(item.text):
                 counts[_header_footer_key(item.text)] += 1
 
         repeated = {key for key, count in counts.items() if count >= min_repeat}
@@ -244,8 +278,7 @@ class StripHeadersFootersRule:
         filtered: list[CleaningLine] = []
         for item in without_pages:
             if (
-                len(item.text) <= _HEADER_FOOTER_MAX_LEN
-                and not _is_protected_from_header_footer(item.text)
+                not _is_protected_from_header_footer(item.text)
                 and _header_footer_key(item.text) in repeated
             ):
                 context.stripped_header_footer_lines += 1
@@ -317,6 +350,7 @@ def _is_stitch_boundary(text: str) -> bool:
         or ANSWER_OR_ANALYSIS_START.match(text)
         or SECTION_TITLE_RE.fullmatch(text)
         or DETACHED_ANSWER_HEADER_RE.fullmatch(text)
+        or _split_inline_detached_answer_line(text) is not None
     ):
         return True
     return False
@@ -364,6 +398,8 @@ class StitchBrokenLinesRule:
         if _is_stitch_boundary(right):
             return False
         if " | " in left or SECTION_TITLE_RE.fullmatch(left) or DETACHED_ANSWER_HEADER_RE.fullmatch(left):
+            return False
+        if _split_inline_detached_answer_line(left) is not None:
             return False
         if DOC_TITLE_RE.fullmatch(left) and not CANONICAL_NUMBER.match(left):
             return False
@@ -413,7 +449,7 @@ def _parse_range_line(line: str, section_kind: str | None) -> list[_DetachedAnsw
     entries: list[_DetachedAnswerEntry] = []
     for idx, match in enumerate(matches):
         start_no, end_no = int(match.group(1)), int(match.group(2))
-        if end_no < start_no or end_no - start_no > 200:
+        if end_no < start_no:
             continue
         seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(line)
         payload = line[match.end():seg_end].strip()
@@ -439,7 +475,10 @@ def _parse_detached_section(lines: Sequence[CleaningLine]) -> list[_DetachedAnsw
         if sec is not None:
             current_section = sec
             continue
-        if DETACHED_ANSWER_HEADER_RE.fullmatch(text):
+        inline_detached = _split_inline_detached_answer_line(text)
+        if inline_detached is not None:
+            text = inline_detached[1]
+        elif DETACHED_ANSWER_HEADER_RE.fullmatch(text):
             continue
 
         # Continuation analysis line for the previous detached answer entry.
@@ -502,6 +541,7 @@ class MergeDetachedAnswersRule:
         idx = 0
         while idx < len(lines):
             if _is_detached_answer_header_at(lines, idx):
+                is_inline = _split_inline_detached_answer_line(lines[idx].text) is not None
                 end = idx + 1
                 while end < len(lines):
                     if _is_detached_answer_header_at(lines, end):
@@ -509,7 +549,7 @@ class MergeDetachedAnswersRule:
                     if SECTION_TITLE_RE.fullmatch(lines[end].text) and _looks_like_new_question_section(lines, end):
                         break
                     end += 1
-                if end > idx + 1:
+                if is_inline or end > idx + 1:
                     answer_spans.append((idx, end))
                 idx = end
                 continue
