@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import re
 import sqlite3
 from collections.abc import Iterable
@@ -12,12 +13,14 @@ from time import sleep
 from typing import Generic, TypeVar, cast
 
 from pydantic import BaseModel
-from sqlalchemy import Select, func, literal, select, update
+from sqlalchemy import Select, func, literal, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from quizforge.config import Settings
+from quizforge.domain.answer_format import read_answer, read_submission
+from quizforge.domain.enums import JudgeStatus, QuestionType
 from quizforge.domain.schemas import BankResponse, IssueFlagListItem, QuestionResponse, WrongRecord
 from quizforge.persistence.database import Base
 from quizforge.persistence.models import (
@@ -169,6 +172,13 @@ class DocumentRepository(_Repository[Document]):
 class QuestionRepository(_Repository[Question]):
     model = Question
 
+    def lock_for_submission(self, question_id: int) -> Question | None:
+        self.session.execute(
+            update(Question).where(Question.id == question_id)
+            .values(updated_at=Question.updated_at)
+        )
+        return self.get(question_id)
+
     def create_many(self, questions: Iterable[Question]) -> None:
         self.session.add_all(questions)
         self.session.flush()
@@ -183,7 +193,17 @@ class QuestionRepository(_Repository[Question]):
         row = self.session.execute(
             self._details().where(Question.id == question_id)
         ).mappings().one_or_none()
-        return QuestionResponse.model_validate(row) if row is not None else None
+        if row is None:
+            return None
+        return QuestionResponse.model_validate({
+            **row, "answer": read_answer(row["type"], row["answer"]),
+        })
+
+    def list_stems(self, document_id: int) -> list[tuple[QuestionType, str]]:
+        rows = self.session.execute(
+            select(Question.type, Question.stem).where(Question.document_id == document_id)
+        )
+        return [(question_type, stem) for question_type, stem in rows]
 
     def list(
         self, bank_id: int | None = None, document_id: int | None = None,
@@ -198,7 +218,9 @@ class QuestionRepository(_Repository[Question]):
         rows = self.session.execute(
             query.order_by(Question.document_id, Question.order_index).offset(skip).limit(limit)
         ).mappings()
-        return [QuestionResponse.model_validate(row) for row in rows], total
+        return [QuestionResponse.model_validate({
+            **row, "answer": read_answer(row["type"], row["answer"]),
+        }) for row in rows], total
 
     def delete(self, question: Question) -> None:
         self._delete(question)
@@ -237,6 +259,21 @@ class ExtractionFailureRepository(_Repository[ExtractionFailureRecord]):
             .limit(limit)
         ))
 
+    def list_ids(self, document_id: int) -> builtins.list[int]:
+        return list(self.session.scalars(
+            select(ExtractionFailureRecord.id)
+            .where(ExtractionFailureRecord.document_id == document_id)
+            .order_by(ExtractionFailureRecord.id)
+        ))
+
+    def count_retryable(self, document_id: int) -> int:
+        excerpts = self.session.scalars(select(ExtractionFailureRecord.source_excerpt).where(
+            ExtractionFailureRecord.document_id == document_id,
+            ExtractionFailureRecord.recovered_question_id.is_(None),
+            ExtractionFailureRecord.source_excerpt.is_not(None),
+        ))
+        return sum(1 for excerpt in excerpts if excerpt and excerpt.strip())
+
     def lock_for_recovery(
         self, document_id: int, failure_id: int,
     ) -> ExtractionFailureRecord | None:
@@ -259,6 +296,13 @@ class ExtractionFailureRepository(_Repository[ExtractionFailureRecord]):
 class AnswerRecordRepository(_Repository[AnswerRecord]):
     model = AnswerRecord
 
+    def lock_for_grading(self, record_id: int) -> AnswerRecord | None:
+        self.session.execute(
+            update(AnswerRecord).where(AnswerRecord.id == record_id)
+            .values(judge_status=AnswerRecord.judge_status)
+        )
+        return self.get(record_id)
+
     def list_for_question(
         self, question_id: int, skip: int = 0, limit: int = 20
     ) -> tuple[list[AnswerRecord], int]:
@@ -280,11 +324,15 @@ class AnswerRecordRepository(_Repository[AnswerRecord]):
             AnswerRecord.user_answer,
             AnswerRecord.is_correct,
             AnswerRecord.answered_at,
+            AnswerRecord.judge_detail_json,
             func.row_number().over(
                 partition_by=AnswerRecord.question_id,
                 order_by=(AnswerRecord.answered_at.desc(), AnswerRecord.id.desc()),
             ).label("position"),
-        ).join(Question, Question.id == AnswerRecord.question_id)
+        ).join(Question, Question.id == AnswerRecord.question_id).where(
+            AnswerRecord.is_correct.is_not(None),
+            or_(AnswerRecord.judge_status.is_(None), AnswerRecord.judge_status == JudgeStatus.GRADED),
+        )
         if bank_id is not None:
             ranked_answers = ranked_answers.join(Document, Document.id == Question.document_id).where(
                 Document.bank_id == bank_id
@@ -293,7 +341,7 @@ class AnswerRecordRepository(_Repository[AnswerRecord]):
         latest_wrong = select(
             Question.id.label("question_id"), Question.order_index, Question.question_no,
             Question.type, Question.stem, ranked.c.user_answer,
-            Question.answer.label("correct_answer"), ranked.c.answered_at,
+            Question.answer.label("correct_answer"), ranked.c.answered_at, ranked.c.judge_detail_json,
         ).join(ranked, ranked.c.question_id == Question.id).where(
             ranked.c.position == 1, ranked.c.is_correct.is_(False)
         )
@@ -303,7 +351,12 @@ class AnswerRecordRepository(_Repository[AnswerRecord]):
             .offset(skip)
             .limit(limit)
         ).mappings()
-        return [WrongRecord.model_validate(row) for row in rows], total
+        return [WrongRecord.model_validate({
+            **row,
+            "user_answer": read_submission(QuestionType.FILL_BLANK, row["user_answer"])
+            if "blank_results" in (row["judge_detail_json"] or {}) else row["user_answer"],
+            "correct_answer": read_answer(row["type"], row["correct_answer"]),
+        }) for row in rows], total
 
     def delete(self, record: AnswerRecord) -> None:
         self._delete(record)

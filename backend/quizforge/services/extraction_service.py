@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from quizforge.config import Settings
+from quizforge.domain.answer_format import store_answer
 from quizforge.domain.enums import DocumentStatus, ExtractionFailureStatus, QuestionType
 from quizforge.domain.schemas import (
     DocumentDeleteResponse,
@@ -26,6 +27,9 @@ from quizforge.domain.schemas import (
     ExtractionFailure,
     ExtractionFailureDetail,
     ExtractionFailurePage,
+    ExtractionRetryItem,
+    ExtractionRetryResponse,
+    FailureDocumentSummary,
     Page,
     QuestionCandidate,
     QuestionPreview,
@@ -80,6 +84,10 @@ def _finite_json_number(value: str) -> float:
     if not isfinite(number):
         raise ValueError("抽取结果包含超出范围的数字")
     return number
+
+
+def _stem_key(stem: str) -> str:
+    return "".join(normalize("NFKC", stem).casefold().split())
 
 
 def _source_excerpt(
@@ -324,7 +332,10 @@ class ExtractionService:
                 raise self._document_not_found(document_id)
             counts = self._failures.counts([document_id]).get(document_id, (0, 0))
             return ExtractionFailurePage(
-                document=self._document_summary(document, counts),
+                document=FailureDocumentSummary(
+                    **self._document_summary(document, counts).model_dump(),
+                    retryable_count=self._failures.count_retryable(document_id),
+                ),
                 items=[
                     self._failure_detail(item)
                     for item in self._failures.list(document_id, skip, limit)
@@ -378,14 +389,103 @@ class ExtractionService:
             type=QuestionType(candidate.type),
             stem=candidate.stem,
             options=fields["options"],
-            answer=candidate.answer,
+            answer=store_answer(candidate.answer),
             analysis=candidate.analysis,
+            key_points=candidate.key_points,
             review_status=resolve_review_status(candidate.answer, edited=True),
             source_excerpt=failure.source_excerpt or "",
         ))
         failure.recovered_question_id = question.id
         self._failures.update(failure)
         return question.id
+
+    def retry_failures(
+        self, document_id: int, failure_id: int | None = None,
+    ) -> ExtractionRetryResponse:
+        try:
+            if self._documents.get(document_id) is None:
+                raise self._document_not_found(document_id, failure_id)
+            failure_ids = self._failures.list_ids(document_id) if failure_id is None else [failure_id]
+            self._session.rollback()
+            items = [
+                self._retry_failure(document_id, item_id, required=failure_id is not None)
+                for item_id in failure_ids
+            ]
+        except Exception:
+            self._session.rollback()
+            raise
+        succeeded = [item for item in items if item.status == "succeeded"]
+        failed = sum(item.status == "failed" for item in items)
+        if succeeded:
+            self._backup_after_import()
+        return ExtractionRetryResponse(
+            items=items, total=len(items), processed=len(succeeded) + failed,
+            succeeded=len(succeeded), created_questions=sum(len(item.question_ids) for item in succeeded),
+            failed=failed, skipped_no_excerpt=sum(item.status == "skipped_no_excerpt" for item in items),
+            skipped_resolved=sum(item.status == "skipped_resolved" for item in items),
+        )
+
+    def _retry_failure(self, document_id: int, failure_id: int, *, required: bool) -> ExtractionRetryItem:
+        failure = self._failures.get(failure_id)
+        if failure is None or failure.document_id != document_id:
+            self._session.rollback()
+            if required:
+                raise self._document_not_found(document_id, failure_id)
+            return ExtractionRetryItem(failure_id=failure_id, status="failed", reason="失败明细已删除")
+        skipped = self._retry_skip(failure)
+        source = failure.source_excerpt or ""
+        self._session.rollback()
+        if skipped is not None:
+            return skipped
+
+        try:
+            questions, errors = self._execute_extraction(source, distinguish_types=True)
+            reason = "；".join(dict.fromkeys(item.reason for item in errors)) or _NO_VALID_QUESTIONS
+        except QuizForgeError as error:
+            if error.code not in (ErrorCode.LLM_UPSTREAM_ERROR, ErrorCode.LLM_TIMEOUT):
+                raise
+            questions, reason = [], error.message
+
+        failure = self._failures.lock_for_recovery(document_id, failure_id)
+        if failure is None:
+            self._session.rollback()
+            if required:
+                raise self._document_not_found(document_id, failure_id)
+            return ExtractionRetryItem(failure_id=failure_id, status="failed", reason="失败明细已删除")
+        skipped = self._retry_skip(failure)
+        if skipped is not None:
+            self._session.rollback()
+            return skipped
+
+        seen = {(kind, _stem_key(stem)) for kind, stem in self._questions.list_stems(document_id)}
+        candidates = [question for question in questions if (question.type, _stem_key(question.stem)) not in seen]
+        if not candidates:
+            failure.reason = "识别出的题目已存在" if questions else reason
+            result = ExtractionRetryItem(failure_id=failure_id, status="failed", reason=failure.reason)
+        else:
+            first_index = self._questions.next_order_index(document_id)
+            for order_index, question in enumerate(candidates, first_index):
+                question.document_id = document_id
+                question.order_index = order_index
+            self._questions.create_many(candidates)
+            question_ids = [question.id for question in candidates]
+            failure.recovered_question_id = question_ids[0]
+            failure.retry_question_ids = question_ids
+            result = ExtractionRetryItem(failure_id=failure_id, status="succeeded", question_ids=question_ids)
+
+        self._session.commit()
+        return result
+
+    @staticmethod
+    def _retry_skip(failure: ExtractionFailureRecord) -> ExtractionRetryItem | None:
+        if failure.recovered_question_id is not None:
+            return ExtractionRetryItem(
+                failure_id=failure.id, status="skipped_resolved",
+                question_ids=failure.retry_question_ids or [failure.recovered_question_id],
+            )
+        if not (failure.source_excerpt or "").strip():
+            return ExtractionRetryItem(failure_id=failure.id, status="skipped_no_excerpt")
+        return None
 
     @staticmethod
     def _document_summary(
@@ -453,17 +553,17 @@ class ExtractionService:
         return DocumentDeleteResponse(deleted=True, deleted_questions=cascade.deleted_questions)
 
     def _execute_extraction(
-        self, text: str
+        self, text: str, *, distinguish_types: bool = False,
     ) -> tuple[list[Question], list[_CapturedFailure]]:
         questions: list[Question] = []
         report: list[_CapturedFailure] = []
-        seen: set[str] = set()
+        seen: set[tuple[QuestionType | None, str]] = set()
         chunks = chunk_text(text, self._settings.extract_chunk_chars, self._settings.extract_chunk_overlap)
         for chunk in chunks:
             candidates, failures = self._extract_chunk(chunk)
             report.extend(failures)
             for candidate in candidates:
-                stem_key = "".join(normalize("NFKC", candidate.stem).casefold().split())
+                stem_key = (candidate.type if distinguish_types else None, _stem_key(candidate.stem))
                 if stem_key in seen:
                     report.append(_capture_failure(
                         chunk, candidate.model_dump(mode="json"), "duplicate",
@@ -477,8 +577,9 @@ class ExtractionService:
                     type=candidate.type,
                     stem=candidate.stem,
                     options=[option.model_dump() for option in candidate.options],
-                    answer=candidate.answer,
+                    answer=store_answer(candidate.answer),
                     analysis=candidate.analysis,
+                    key_points=candidate.key_points,
                     review_status=resolve_review_status(candidate.answer, edited=False),
                     source_excerpt=_source_excerpt(chunk, candidate.question_no, candidate.stem),
                 ))

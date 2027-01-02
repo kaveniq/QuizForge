@@ -3,6 +3,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
+from pathlib import PurePosixPath
 from tempfile import TemporaryFile
 from traceback import walk_tb
 
@@ -10,9 +11,11 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.engine import Engine
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
+from starlette.types import Scope
 
 from quizforge import __version__
 from quizforge.api import answers, banks, documents, issues, questions, records
@@ -20,16 +23,31 @@ from quizforge.config import Settings, load_settings
 from quizforge.domain.schemas import ErrorInfo, ErrorResponse, HealthResponse
 from quizforge.errors import ErrorCode, QuizForgeError
 from quizforge.persistence.database import (
-    Base,
     SessionLocal,
     create_database_engine,
     create_session_factory,
     engine,
     verify_database,
 )
+from quizforge.persistence.models import verify_application_schema
 
 logger = logging.getLogger(__name__)
 package_logger = logging.getLogger("quizforge")
+
+
+class SPAFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        parts = PurePosixPath(path.replace("\\", "/")).parts
+        if parts and parts[0] in {"api", "health"}:
+            raise HTTPException(status_code=404)
+        try:
+            return await super().get_response(path, scope)
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+            if PurePosixPath(path).suffix or (parts and parts[0] == "assets"):
+                return Response(status_code=404)
+            return await super().get_response("index.html", scope)
 
 
 class _StructuredFormatter(logging.Formatter):
@@ -113,7 +131,7 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
             pass
         handler = _configure_file_logging(active_settings)
         try:
-            verify_database(active_engine, required_tables=Base.metadata.tables.keys())
+            verify_application_schema(active_engine)
             if not active_settings.llm_api_key.get_secret_value().strip():
                 logger.warning(
                     "未配置模型密钥", extra={"fields": {"code": ErrorCode.LLM_UPSTREAM_ERROR.value}}
@@ -175,6 +193,11 @@ def create_app(settings: Settings | None = None, db_engine: Engine | None = None
     application.include_router(answers.router)
     application.include_router(records.router)
     application.include_router(issues.router)
+
+    frontend_dist = active_settings.frontend_dist_path
+    if (frontend_dist / "index.html").is_file():
+        # Serve the SPA after the router has checked every registered route.
+        application.router.default = SPAFiles(directory=frontend_dist, html=True)
 
     return application
 

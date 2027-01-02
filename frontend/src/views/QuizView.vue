@@ -3,12 +3,15 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import QuestionCard from '@/components/QuestionCard.vue'
 import QuestionEditor from '@/components/QuestionEditor.vue'
+import { emptyAnswer, QUESTION_TYPES } from '@/questionTypes'
 import {
   ApiError,
   listBanks,
   listQuestions,
   getQuestion,
   submitAnswer,
+  selfEvaluateAnswer,
+  overrideAnswer,
   updateQuestion,
   createIssue,
   formatApiErrorMessage,
@@ -27,6 +30,15 @@ const questionsLoading = ref(false)
 const questionsError = ref('')
 const questionStubs = ref([])
 const loadedBankId = ref(null)
+const selectedType = ref('')
+const visibleQuestions = computed(() => selectedType.value
+  ? questionStubs.value.filter((question) => question.type === selectedType.value)
+  : questionStubs.value)
+const typeCounts = computed(() => {
+  const counts = {}
+  for (const question of questionStubs.value) counts[question.type] = (counts[question.type] ?? 0) + 1
+  return counts
+})
 
 const currentIndex = ref(0)
 const currentQuestion = ref(null)
@@ -39,7 +51,6 @@ const submitResult = ref(null)
 const submitting = ref(false)
 const submitError = ref('')
 
-/** @type {Record<number, { is_correct: boolean, answer_missing?: boolean }>} */
 const answerStateById = ref({})
 
 const editOpen = ref(false)
@@ -57,6 +68,7 @@ const ISSUE_NOTE_MAX = 200
 let syncInFlight = false
 let pendingSync = false
 let replacingRoute = null
+let detailSequence = 0
 
 function displayNo(q) {
   if (q?.question_no && String(q.question_no).trim()) {
@@ -99,11 +111,14 @@ async function loadBanks() {
  * @param {number | null} [targetQuestionId]
  */
 async function loadAllQuestionStubs(bankId, targetQuestionId = null) {
+  ++detailSequence
+  detailLoading.value = false
   questionsLoading.value = true
   questionsError.value = ''
   questionStubs.value = []
   currentQuestion.value = null
   currentIndex.value = 0
+  selectedType.value = ''
   submitted.value = false
   submitResult.value = null
   userAnswer.value = ''
@@ -193,9 +208,13 @@ async function syncFromRoute() {
 
       selectedBankId.value = bid
       if (loadedBankId.value === bid && questionStubs.value.length > 0 && !questionsLoading.value) {
-        const quickIdx = questionStubs.value.findIndex((q) => q.id === qid)
+        if (
+          questionStubs.value.some((q) => q.id === qid)
+          && !visibleQuestions.value.some((q) => q.id === qid)
+        ) selectedType.value = ''
+        const quickIdx = visibleQuestions.value.findIndex((q) => q.id === qid)
         if (quickIdx >= 0) {
-          if (currentIndex.value !== quickIdx) {
+          if (currentIndex.value !== quickIdx || currentQuestion.value?.id !== qid) {
             currentIndex.value = quickIdx
             await loadCurrentDetail()
           }
@@ -243,9 +262,11 @@ async function syncFromRoute() {
 }
 
 async function loadCurrentDetail() {
-  const stub = questionStubs.value[currentIndex.value]
+  const sequence = ++detailSequence
+  const stub = visibleQuestions.value[currentIndex.value]
   if (!stub) {
     currentQuestion.value = null
+    detailLoading.value = false
     return
   }
   detailLoading.value = true
@@ -255,24 +276,21 @@ async function loadCurrentDetail() {
   submitError.value = ''
   userAnswer.value = ''
   try {
-    currentQuestion.value = /** @type {typeof currentQuestion.value} */ (
-      await getQuestion(stub.id)
-    )
+    const question = await getQuestion(stub.id)
+    if (sequence !== detailSequence) return
+    currentQuestion.value = question
     const prior = answerStateById.value[stub.id]
+    userAnswer.value = prior?.user_answer ?? emptyAnswer(question)
     if (prior) {
       submitted.value = true
-      submitResult.value = {
-        is_correct: prior.is_correct,
-        answer_missing: prior.answer_missing,
-        correct_answer: currentQuestion.value.answer,
-        analysis: currentQuestion.value.analysis,
-      }
+      submitResult.value = prior
     }
   } catch (e) {
+    if (sequence !== detailSequence) return
     detailError.value = formatApiErrorMessage(e)
     currentQuestion.value = null
   } finally {
-    detailLoading.value = false
+    if (sequence === detailSequence) detailLoading.value = false
   }
 }
 
@@ -285,17 +303,24 @@ function onBankChange() {
 }
 
 function goIndex(idx) {
-  if (idx < 0 || idx >= questionStubs.value.length) return
+  if (idx < 0 || idx >= visibleQuestions.value.length) return
   currentIndex.value = idx
-  const stub = questionStubs.value[idx]
-  router.replace({
-    name: 'quiz',
-    query: {
-      bank_id: String(selectedBankId.value),
-      question_id: String(stub.id),
-    },
-  })
+  const stub = visibleQuestions.value[idx]
+  replaceQuizRoute(selectedBankId.value, stub.id)
   loadCurrentDetail()
+}
+
+function selectType(type) {
+  if (selectedType.value === type) return
+  const currentId = currentQuestion.value?.id
+  selectedType.value = type
+  if (!visibleQuestions.value.length) {
+    currentIndex.value = 0
+    loadCurrentDetail()
+    return
+  }
+  const index = visibleQuestions.value.findIndex((question) => question.id === currentId)
+  goIndex(Math.max(index, 0))
 }
 
 function prevQuestion() {
@@ -307,30 +332,35 @@ function nextQuestion() {
 }
 
 async function onSubmitAnswer(answer) {
-  if (!currentQuestion.value || submitting.value) return
+  const question = currentQuestion.value
+  if (!question || submitting.value || detailLoading.value) return
+  await saveAnswerResult(question.id, () => submitAnswer(question.id, answer ?? emptyAnswer(question)))
+}
+
+async function saveAnswerResult(questionId, request) {
   submitting.value = true
   submitError.value = ''
   try {
-    const res = /** @type {{
-      is_correct: boolean
-      answer_missing: boolean
-      correct_answer: string
-      analysis: string
-    }} */ (await submitAnswer(currentQuestion.value.id, answer ?? ''))
-    submitted.value = true
-    submitResult.value = res
-    answerStateById.value = {
-      ...answerStateById.value,
-      [currentQuestion.value.id]: {
-        is_correct: res.is_correct,
-        answer_missing: res.answer_missing,
-      },
+    const bankId = selectedBankId.value
+    const result = await request()
+    if (bankId === selectedBankId.value) {
+      answerStateById.value[questionId] = result
+      if (currentQuestion.value?.id === questionId && !detailLoading.value) {
+        submitted.value = true
+        submitResult.value = result
+      }
     }
   } catch (e) {
-    submitError.value = formatApiErrorMessage(e)
+    if (currentQuestion.value?.id === questionId) submitError.value = formatApiErrorMessage(e)
   } finally {
     submitting.value = false
   }
+}
+
+function onGrade(isCorrect, submitGrade) {
+  const result = submitResult.value
+  if (!result || submitting.value || detailLoading.value) return
+  return saveAnswerResult(result.question_id, () => submitGrade(result.record_id, isCorrect))
 }
 
 function openEdit() {
@@ -348,7 +378,8 @@ async function saveEdit(payload) {
   editSaving.value = true
   editError.value = ''
   const prevType = currentQuestion.value.type
-  const prevAnswer = currentQuestion.value.answer ?? ''
+  const prevAnswer = JSON.stringify(currentQuestion.value.answer)
+  const prevPoints = JSON.stringify(currentQuestion.value.key_points)
   try {
     const updated = /** @type {typeof currentQuestion.value} */ (
       await updateQuestion(currentQuestion.value.id, payload)
@@ -358,12 +389,13 @@ async function saveEdit(payload) {
     if (stubIdx >= 0) {
       questionStubs.value[stubIdx] = { ...questionStubs.value[stubIdx], ...updated }
     }
-    const answerChanged = (updated.answer ?? '') !== prevAnswer
+    const answerChanged = JSON.stringify(updated.answer) !== prevAnswer
+      || JSON.stringify(updated.key_points) !== prevPoints
     const typeChanged = updated.type !== prevType
     if (typeChanged || answerChanged) {
       submitted.value = false
       submitResult.value = null
-      userAnswer.value = ''
+      userAnswer.value = emptyAnswer(updated)
       const { [updated.id]: _removed, ...rest } = answerStateById.value
       answerStateById.value = rest
     } else if (submitted.value && submitResult.value) {
@@ -374,13 +406,11 @@ async function saveEdit(payload) {
         analysis: updated.analysis,
         answer_missing: answerMissing,
       }
-      answerStateById.value = {
-        ...answerStateById.value,
-        [updated.id]: {
-          is_correct: submitResult.value.is_correct,
-          answer_missing: answerMissing,
-        },
-      }
+      answerStateById.value[updated.id] = submitResult.value
+    }
+    if (typeChanged && selectedType.value && selectedType.value !== updated.type) {
+      selectedType.value = ''
+      currentIndex.value = stubIdx
     }
     editOpen.value = false
   } catch (e) {
@@ -427,12 +457,12 @@ async function saveIssue() {
 function dotClass(q) {
   const st = answerStateById.value[q.id]
   if (!st) return ''
-  if (st.answer_missing) return 'dot--warn'
+  if (st.answer_missing || st.is_correct == null) return 'dot--warn'
   return st.is_correct ? 'dot--ok' : 'dot--bad'
 }
 
 const canPrev = computed(() => currentIndex.value > 0)
-const canNext = computed(() => currentIndex.value < questionStubs.value.length - 1)
+const canNext = computed(() => currentIndex.value < visibleQuestions.value.length - 1)
 
 watch(
   () => route.fullPath,
@@ -489,7 +519,17 @@ onMounted(async () => {
       </div>
 
       <template v-else>
-        <nav class="stepper" aria-label="题目导航">
+        <nav class="type-filters" aria-label="按题型筛选">
+          <button type="button" :aria-pressed="!selectedType" @click="selectType('')">
+            全部 {{ questionStubs.length }}
+          </button>
+          <button
+            v-for="(config, type) in QUESTION_TYPES" :key="type"
+            type="button" :aria-pressed="selectedType === type" @click="selectType(type)"
+          >{{ config.label }} {{ typeCounts[type] ?? 0 }}</button>
+        </nav>
+        <p v-if="!visibleQuestions.length" class="state state--empty">该题库暂无此题型。</p>
+        <nav v-else class="stepper" aria-label="题目导航">
           <button
             type="button"
             class="btn btn--ghost"
@@ -500,7 +540,7 @@ onMounted(async () => {
           </button>
           <div class="dots" role="list">
             <button
-              v-for="(q, idx) in questionStubs"
+              v-for="(q, idx) in visibleQuestions"
               :key="q.id"
               type="button"
               class="dot"
@@ -533,10 +573,12 @@ onMounted(async () => {
           :question="currentQuestion"
           :submitted="submitted"
           :result="submitResult"
-          :disabled="submitting"
+          :disabled="submitting || editSaving"
           @submit="onSubmitAnswer"
           @edit="openEdit"
           @flag-issue="openIssue"
+          @self-eval="onGrade($event, selfEvaluateAnswer)"
+          @override="onGrade($event, overrideAnswer)"
         />
         <div v-if="submitError" class="state state--error inline-error" role="alert">
           {{ submitError }}
@@ -547,7 +589,6 @@ onMounted(async () => {
     <div v-if="editOpen" class="modal-backdrop" role="presentation" @click.self="closeEdit">
       <div class="modal modal--wide" role="dialog" aria-labelledby="edit-title">
         <h2 id="edit-title">人工订正</h2>
-        <p class="hint">仅可修改题型、题干、选项、答案与解析。</p>
         <QuestionEditor
           :initial="currentQuestion"
           :saving="editSaving"
@@ -586,6 +627,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.type-filters { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0.75rem 0; }
+.type-filters button { font: inherit; padding: 0.35rem 0.7rem; border: 1px solid var(--qf-border); border-radius: 999px; background: var(--qf-surface); color: var(--qf-text); cursor: pointer; }
+.type-filters button[aria-pressed="true"] { color: var(--qf-accent); border-color: var(--qf-accent); }
 .view-shell {
   max-width: 960px;
 }

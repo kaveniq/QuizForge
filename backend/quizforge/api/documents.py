@@ -10,6 +10,7 @@ from quizforge.domain.schemas import (
     DocumentDeleteResponse,
     DocumentImportResponse,
     ExtractionFailurePage,
+    ExtractionRetryResponse,
     QuestionRecoveryResponse,
     QuestionRecoverySubmission,
 )
@@ -66,6 +67,20 @@ def recover_failure(
     payload: Annotated[QuestionRecoverySubmission | None, Body()] = None,
 ) -> QuestionRecoveryResponse:
     return service.recover_failure(document_id, failure_id, payload)
+
+
+@router.post("/documents/{document_id}/extraction-failures/retry")
+def retry_document_failures(
+    document_id: int, service: ExtractionServiceDependency,
+) -> ExtractionRetryResponse:
+    return service.retry_failures(document_id)
+
+
+@router.post("/documents/{document_id}/extraction-failures/{failure_id}/retry")
+def retry_failure(
+    document_id: int, failure_id: int, service: ExtractionServiceDependency,
+) -> ExtractionRetryResponse:
+    return service.retry_failures(document_id, failure_id)
 
 
 @router.delete("/documents/{document_id}", response_model=DocumentDeleteResponse)

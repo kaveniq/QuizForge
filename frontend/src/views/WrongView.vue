@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { listBanks, listWrongRecords, formatApiErrorMessage } from '@/api/client'
+import { formatAnswer, QUESTION_TYPES } from '@/questionTypes'
 
 const router = useRouter()
 
@@ -24,14 +25,8 @@ const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE))
 const canPrev = computed(() => skip.value > 0)
 const canNext = computed(() => skip.value + PAGE_SIZE < total.value)
 
-const TYPE_LABELS = {
-  single: '单选题',
-  multiple: '多选题',
-  judge: '判断题',
-}
-
 function typeLabel(type) {
-  return TYPE_LABELS[type] ?? type ?? '—'
+  return QUESTION_TYPES[type]?.label ?? type ?? '—'
 }
 
 function questionNo(item) {
@@ -42,7 +37,7 @@ function questionNo(item) {
 
 function displayAnswer(val) {
   if (val == null || String(val).trim() === '') return '（空）'
-  return String(val)
+  return formatAnswer(val)
 }
 
 function formatTime(iso) {

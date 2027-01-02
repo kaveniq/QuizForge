@@ -175,6 +175,11 @@ export function recoverExtractionFailure(documentId, failureId, question) {
   })
 }
 
+export function retryExtractionFailures(documentId, failureId = null) {
+  const path = `${API_V1}/documents/${documentId}/extraction-failures`
+  return request(failureId == null ? `${path}/retry` : `${path}/${failureId}/retry`, { method: 'POST' })
+}
+
 /** @param {number} documentId */
 export function deleteDocument(documentId) {
   return request(`${API_V1}/documents/${documentId}`, { method: 'DELETE' })
@@ -194,7 +199,7 @@ export function getQuestion(questionId) {
 
 /**
  * @param {number} questionId
- * @param {{ type?: string, stem?: string, options?: Array<{ key: string, text: string }>, answer?: string, analysis?: string }} patch
+ * @param {{ type?: string, stem?: string, options?: Array<{ key: string, text: string }>, answer?: string | string[][], analysis?: string, key_points?: string[] | null }} patch
  */
 export function updateQuestion(questionId, patch) {
   return request(`${API_V1}/questions/${questionId}`, {
@@ -203,11 +208,25 @@ export function updateQuestion(questionId, patch) {
   })
 }
 
-/** @param {number} questionId @param {string} userAnswer */
+/** @param {number} questionId @param {string | string[]} userAnswer */
 export function submitAnswer(questionId, userAnswer) {
   return request(`${API_V1}/answers`, {
     method: 'POST',
     body: JSON.stringify({ question_id: questionId, user_answer: userAnswer }),
+  })
+}
+
+export function selfEvaluateAnswer(recordId, isCorrect) {
+  return request(`${API_V1}/answers/${recordId}/self-eval`, {
+    method: 'PATCH',
+    body: JSON.stringify({ is_correct: isCorrect }),
+  })
+}
+
+export function overrideAnswer(recordId, isCorrect) {
+  return request(`${API_V1}/answers/${recordId}/override`, {
+    method: 'PATCH',
+    body: JSON.stringify(isCorrect == null ? { revert: true } : { is_correct: isCorrect }),
   })
 }
 
