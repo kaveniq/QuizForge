@@ -4,7 +4,7 @@
 - 📄 将教师下发的 `.docx` 题库抽取为结构化题库，支持作答判题、查看解析、标记异常与人工订正。
 - 🛠️ 按生产级工程标准交付，以 `AGENTS.md` 与 `docs/00`–`11` 文档体系作为唯一事实源。
 
-[![Version](https://img.shields.io/badge/Version-v0.6.1-1a7f37?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.7.0-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
 [![Changelog](https://img.shields.io/badge/Changelog-v0.6.1-0969da?style=flat-square)](./CHANGELOG.md#v061)
@@ -19,6 +19,14 @@
 | [**🧩 失败明细与补录**](./docs/05-api-contract.md) | 点击文档名查看失败原因，对照原文重新识别或人工补录。新增题目追加到文档末尾。 | `Alembic` `SQLite` |
 | [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文顺序作答，查看判题结果、参考答案与解析。可回看错题、标记异常并手动订正题目。 | `FastAPI` `Vue 3` |
 | [**📊 轻量测评中台雏形**](./docs/11-eval-harness.md) | 零业务侵入纯标准库测评底座，支持目录自动发现、5 类确定性打分器、基线 Diff 与自包含单文件 HTML 看板。 | `eval_harness` `Python Stdlib` |
+| [**🤖 AI 备考助教与 MCP**](./docs/05-api-contract.md) | 统一注册 6 个备考工具并同时导出 OpenAI Function Calling 与零依赖 MCP Streamable HTTP `/mcp` 端点，支持知识点学习记忆与多步工具循环对话。 | `ToolRegistry` `MCP HTTP` `SQLite` |
+
+#### v0.7.0 版本更新（Release Notes）
+
+- **统一工具注册中心与零依赖 MCP Streamable HTTP 端点（`/mcp`）**。新增 `ToolRegistry`（`backend/quizforge/services/tool_registry.py`）作为唯一工具定义源，统一注册 6 个备考工具：`get_wrong_question_stats`、`search_questions`、`generate_variant_questions`、`grade_and_record_answer`、`get_study_memory`、`update_study_memory`，并同时导出 OpenAI Function Calling Schema 与 MCP Tool Descriptor。零新增第三方依赖实现 MCP Streamable HTTP / JSON-RPC 2.0 端点（默认 `POST /mcp`，`GET` 返回 `405`，`DELETE` 返回 `204`，支持 `Mcp-Session-Id` 会话头；可通过 `MCP_ENABLED` / `MCP_ENDPOINT_PATH` 开关或调整路径）。
+- **知识点粒度学习记忆（`study_memories`）**。新增按 `(user_id, bank_id, knowledge_point)` 唯一索引的知识点掌握度与复习调度记忆表，提供 EMA 掌握度更新、`weak` / `developing` / `proficient` / `mastered` 四档分级、薄弱点摘要与间隔复习时间计算，以及只读查询接口 `GET /api/v1/tutor/memories`。
+- **AI 备考助教 Agent 多步工具循环（`/api/v1/tutor/*`）**。新增 `tutor_sessions` 与 `tutor_messages` 表及 `TutorAgentService`，实现可配置步数上限的多步工具调用循环与历史窗口裁剪，持久化对话、工具调用轨迹与生成变式题；提供 `POST /api/v1/tutor/chat`、`GET /api/v1/tutor/sessions`、`GET /api/v1/tutor/sessions/{session_id}`、`DELETE /api/v1/tutor/sessions/{session_id}` 与 `GET /api/v1/tutor/memories` 接口。变式题生成强制复用结构校验并仅通过指定工具回传，禁止自动修改题干、选项与答案。
+- **Alembic `006` 无损新增表与配置扩展**。新增 Alembic `006`（仅创建 `study_memories`、`tutor_sessions`、`tutor_messages` 三张新表，不改动任何既有表结构）；在 `Settings` 与 `backend/.env.example` 新增 `DEFAULT_USER_ID`、`MEMORY_*`、`MCP_*` 与 `TUTOR_*` 系列配置项（详见下方「本地运行」）。
 
 #### v0.6.1 版本更新（Release Notes）
 
@@ -139,6 +147,28 @@ Set-Location ..
 | `EVAL_DEFAULT_CONCURRENCY` | `1` | 测评中台默认样本并发度。 |
 | `EVAL_DEFAULT_MODE` | `offline` | 测评中台默认运行模式（`offline` 或 `e2e`）。 |
 | `EVAL_DEFAULT_TARGET_MODULE` | `quizforge.eval_adapter` | 测评中台 CLI 默认动态加载的目标适配器模块。 |
+| `DEFAULT_USER_ID` | `default` | 单用户默认身份标识（用于学习记忆、助教会话与 MCP 请求隔离）。 |
+| `MEMORY_INITIAL_MASTERY_SCORE` | `0.5` | 新知识点的初始掌握度分数（`0.0`–`1.0`）。 |
+| `MEMORY_CORRECT_ALPHA` | `0.25` | 作答正确时的掌握度 EMA 更新系数。 |
+| `MEMORY_WRONG_ALPHA` | `0.35` | 作答错误时的掌握度 EMA 更新系数。 |
+| `MEMORY_STREAK_BONUS` | `0.05` | 连续答对时的掌握度额外加成。 |
+| `MEMORY_LEVEL_DEVELOPING_THRESHOLD` | `0.4` | 掌握度分级阈值：`developing` 下限（严格递增）。 |
+| `MEMORY_LEVEL_PROFICIENT_THRESHOLD` | `0.7` | 掌握度分级阈值：`proficient` 下限（严格递增）。 |
+| `MEMORY_LEVEL_MASTERED_THRESHOLD` | `0.85` | 掌握度分级阈值：`mastered` 下限（严格递增）。 |
+| `MEMORY_REVIEW_INTERVALS_HOURS` | `4,24,72,168` | 四档掌握度对应的间隔复习小时数（逗号分隔 4 个正整数）。 |
+| `MCP_ENABLED` | `true` | 是否挂载 MCP Streamable HTTP 端点。 |
+| `MCP_ENDPOINT_PATH` | `/mcp` | MCP 端点路径（必须以 `/` 开头）。 |
+| `MCP_PROTOCOL_VERSION` | `2025-03-26` | MCP `initialize` 协商的协议版本号。 |
+| `MCP_SERVER_NAME` | `quizforge-mcp` | MCP 服务标识名称。 |
+| `TUTOR_MODEL` | 空 | AI 备考助教专用模型，空值沿用 `LLM_MODEL`。 |
+| `TUTOR_TEMPERATURE` | `0.3` | AI 备考助教对话生成温度（`0.0`–`1.5`）。 |
+| `TUTOR_MAX_STEPS` | `6` | 单轮助教对话允许的最大工具调用步数（`1`–`20`）。 |
+| `TUTOR_TOOL_TIMEOUT_SECONDS` | `30` | 单个助教工具执行的超时秒数。 |
+| `TUTOR_DEFAULT_VARIANT_COUNT` | `3` | 变式题工具默认生成题数。 |
+| `TUTOR_MAX_VARIANT_COUNT` | `5` | 变式题工具单次最大生成题数（不小于默认值）。 |
+| `TUTOR_VARIANT_MAX_RETRIES` | `1` | 变式题生成校验失败时的额外重试次数。 |
+| `TUTOR_HISTORY_WINDOW` | `20` | 送入助教模型的最近对话历史条数窗口（`2`–`100`）。 |
+| `TUTOR_SYSTEM_PROMPT` | 空 | 自定义助教系统提示词，空值使用内置默认提示词。 |
 
 #### 1. 环境准备
 
@@ -165,7 +195,7 @@ npm install
 npm run dev
 ```
 
-手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.6.1","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.7.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
 
 #### 4. 快速运行测评中台
 
@@ -195,6 +225,10 @@ python -m eval_harness compare --latest --output-dir eval_reports --open
 ---
 
 ### 🔄 版本升级
+
+#### 升级到 v0.7.0
+
+支持从标准 v0.1.0–v0.6.1 数据库原地无损升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `006` 仅新增 `study_memories`、`tutor_sessions`、`tutor_messages` 三张新表及索引，不修改任何现有表结构与历史数据。启动脚本不会自动迁移。
 
 #### 升级到 v0.5.0
 
@@ -255,4 +289,4 @@ v0.2.0 新增查看文档失败明细与单条订正补录：展开题库后点�
 
 ---
 
-<sub>✨ QuizForge v0.6.1 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
+<sub>✨ QuizForge v0.7.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
