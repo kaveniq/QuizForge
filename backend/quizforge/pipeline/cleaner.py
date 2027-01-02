@@ -96,10 +96,10 @@ PAGE_NUMBER_RE = re.compile(
     r"第\s*\d+\s*页(?:\s*(?:[/／]\s*共?|共)\s*\d+\s*页?|\s*[（(]\s*共\s*\d+\s*页\s*[）)])?"
     r"|[-—–·~]\s*\d+\s*[-—–·~]"
     r"|(?:page|p\.?)\s*\d+(?:\s*(?:/|of)\s*\d+)?"
-    r"|\d{1,4}\s*/\s*\d{1,4}"
     r")$",
     re.I,
 )
+SLASH_PAGE_NUMBER_RE = re.compile(r"^\d{1,4}\s*/\s*\d{1,4}$")
 PURE_DIGITS_RE = re.compile(r"^\d{1,4}$")
 PAGINATED_MARKER_RE = re.compile(r"(第\s*\d+\s*页|page\s*\d+)", re.I)
 
@@ -184,24 +184,122 @@ def _header_footer_key(line: str) -> str:
     return " ".join(key.split()).casefold()
 
 
-def _split_inline_detached_answer_line(text: str) -> tuple[str, str] | None:
-    """Detect a detached-answer header with compact inline answers on the same line (e.g. '参考答案：2.B 1.A')."""
+def _preceding_unanswered_question_nos(lines: Sequence[CleaningLine], end_index: int) -> set[str]:
+    """Return question numbers of preceding question blocks that do not yet have an inline answer."""
+    unanswered: set[str] = set()
+    i = 0
+    while i < end_index:
+        text = lines[i].text
+        if SECTION_TITLE_RE.fullmatch(text):
+            i += 1
+            continue
+        match = CANONICAL_NUMBER.match(text) or QUESTION_NUMBER_PREFIX.match(text)
+        if not match:
+            i += 1
+            continue
+        q_no = next(g for g in match.groups() if g is not None)
+        j = i + 1
+        has_answer = bool(ANSWER_TAG_RE.search(text))
+        while j < end_index:
+            nxt = lines[j].text
+            if (
+                CANONICAL_NUMBER.match(nxt)
+                or QUESTION_NUMBER_PREFIX.match(nxt)
+                or SECTION_TITLE_RE.fullmatch(nxt)
+                or DETACHED_ANSWER_HEADER_RE.fullmatch(nxt)
+            ):
+                break
+            if ANSWER_TAG_RE.search(nxt):
+                has_answer = True
+            j += 1
+        if not has_answer:
+            unanswered.add(q_no)
+        i = j
+    return unanswered
+
+
+def _line_is_detached_continuation_item(lines: Sequence[CleaningLine], index: int) -> bool:
+    """Return True if lines[index] looks like a detached answer entry rather than a new question."""
+    if index >= len(lines):
+        return False
+    text = lines[index].text
+    if _looks_like_real_question_at(lines, index):
+        return False
+    if _RANGE_ENTRY_RE.search(text):
+        return True
+    return bool(_INLINE_ANSWER_ITEM_RE.match(text))
+
+
+def _looks_like_real_question_at(lines: Sequence[CleaningLine], index: int) -> bool:
+    """Return True when a numbered line starts a real question instead of a detached answer entry."""
+    text = lines[index].text
+    if not (CANONICAL_NUMBER.match(text) or QUESTION_NUMBER_PREFIX.match(text)):
+        return False
+    if (
+        "？" in text
+        or "?" in text
+        or BLANK_PLACEHOLDER in text
+        or " | " in text
+        or ANSWER_TAG_RE.search(text) is not None
+    ):
+        return True
+    if index + 1 < len(lines):
+        nxt = lines[index + 1].text
+        if OPTION_LINE_PREFIX.match(nxt) or ANSWER_OR_ANALYSIS_START.match(nxt):
+            return True
+    return False
+
+
+def _split_inline_detached_answer_line(
+    text: str,
+    *,
+    lines: Sequence[CleaningLine] | None = None,
+    index: int | None = None,
+) -> tuple[str, str] | None:
+    """Detect a detached-answer header with inline entries (e.g. '参考答案：2.B 1.A' or '参考答案：1.A\\n2.B')."""
     match = INLINE_DETACHED_ANSWER_PREFIX_RE.match(text)
     if not match:
         return None
+    header = text[:match.end()].strip()
     rest = text[match.end():].strip()
     if not rest:
         return None
+
+    # Range-compressed answer table (e.g. "参考答案：1-5 ABCDA" or "参考答案：1-203 AAA...").
     if _RANGE_ENTRY_RE.search(rest):
-        return text[:match.end()].strip(), rest
-    if len(list(_INLINE_ANSWER_ITEM_RE.finditer(rest))) >= 2:
-        return text[:match.end()].strip(), rest
+        return header, rest
+
+    item_matches = list(_INLINE_ANSWER_ITEM_RE.finditer(rest))
+    if not item_matches:
+        return None
+
+    item_nos = [m.group(1) or m.group(2) for m in item_matches if (m.group(1) or m.group(2))]
+    if not item_nos:
+        return None
+
+    # When full line context is available, require alignment with preceding unanswered questions
+    # so enumerated subjective answers (e.g. "1. 列出步骤\n答案：1. 开机 2. 登录") are never misread.
+    if lines is not None and index is not None:
+        unanswered = _preceding_unanswered_question_nos(lines, index)
+        if len(unanswered) < 2:
+            return None
+        if len(item_nos) >= 2:
+            matched = {no for no in item_nos if no in unanswered}
+            return (header, rest) if len(matched) >= 2 else None
+        # Single inline entry on header line (e.g. "参考答案：1.A" followed by "2.B").
+        if item_nos[0] in unanswered and _line_is_detached_continuation_item(lines, index + 1):
+            return header, rest
+        return None
+
+    # Context-free fallback (only for multi-item inline tables).
+    if len(item_nos) >= 2:
+        return header, rest
     return None
 
 
 def _is_detached_answer_header_at(lines: list[CleaningLine], index: int) -> bool:
     text = lines[index].text
-    if _split_inline_detached_answer_line(text) is not None:
+    if _split_inline_detached_answer_line(text, lines=lines, index=index) is not None:
         return True
     if not DETACHED_ANSWER_HEADER_RE.fullmatch(text):
         return False
@@ -241,6 +339,12 @@ class CleanControlAndWhitespaceRule:
         context.lines = cleaned
 
 
+def _is_bare_continuation_target(prev_text: str) -> bool:
+    return bool(BARE_CONTINUATION_PREFIX_RE.fullmatch(prev_text)) or prev_text.endswith(
+        ("答案：", "答案:", "解析：", "解析:", "：", ":")
+    )
+
+
 class StripHeadersFootersRule:
     name = "strip_headers_footers"
 
@@ -248,27 +352,30 @@ class StripHeadersFootersRule:
         if not context.config.strip_headers_footers:
             return
 
-        # Pass 1: strip isolated page number lines without dropping numeric options or answers.
+        # Pass 1: strip isolated page number lines without dropping numeric/fraction options or answers.
         without_pages: list[CleaningLine] = []
         for item in context.lines:
             prev_text = without_pages[-1].text if without_pages else ""
-            is_numeric_continuation = (
-                bool(BARE_CONTINUATION_PREFIX_RE.fullmatch(prev_text))
-                or prev_text.endswith(("答案：", "答案:", "解析：", "解析:", "：", ":"))
-            )
+            is_continuation = _is_bare_continuation_target(prev_text)
             if PAGE_NUMBER_RE.fullmatch(item.text) or (
-                PURE_DIGITS_RE.fullmatch(item.text) and not is_numeric_continuation
+                (PURE_DIGITS_RE.fullmatch(item.text) or SLASH_PAGE_NUMBER_RE.fullmatch(item.text))
+                and not is_continuation
             ):
                 context.stripped_page_number_lines += 1
                 continue
             without_pages.append(item)
 
         # Pass 2: strip repeated unprotected header/footer/watermark lines.
+        # Lines immediately following a bare option/question/answer prefix are option/answer values, not watermarks.
         min_repeat = max(context.config.header_footer_min_repeat, 2)
+        protected_indices: set[int] = set()
         counts: Counter[str] = Counter()
-        for item in without_pages:
-            if not _is_protected_from_header_footer(item.text):
-                counts[_header_footer_key(item.text)] += 1
+        for idx, item in enumerate(without_pages):
+            prev_text = without_pages[idx - 1].text if idx > 0 else ""
+            if _is_protected_from_header_footer(item.text) or _is_bare_continuation_target(prev_text):
+                protected_indices.add(idx)
+                continue
+            counts[_header_footer_key(item.text)] += 1
 
         repeated = {key for key, count in counts.items() if count >= min_repeat}
         if not repeated:
@@ -276,11 +383,8 @@ class StripHeadersFootersRule:
             return
 
         filtered: list[CleaningLine] = []
-        for item in without_pages:
-            if (
-                not _is_protected_from_header_footer(item.text)
-                and _header_footer_key(item.text) in repeated
-            ):
+        for idx, item in enumerate(without_pages):
+            if idx not in protected_indices and _header_footer_key(item.text) in repeated:
                 context.stripped_header_footer_lines += 1
                 continue
             filtered.append(item)
@@ -385,7 +489,7 @@ class StitchBrokenLinesRule:
         for idx in range(1, len(context.lines)):
             nxt = context.lines[idx]
             curr = result[-1]
-            if self._should_stitch(curr.text, nxt.text):
+            if self._should_stitch(curr.text, nxt.text, context.lines, idx):
                 curr.text = _join_stitched_text(curr.text, nxt.text)
                 curr.original = f"{curr.original}\n{nxt.original}"
                 context.stitched_lines += 1
@@ -394,12 +498,14 @@ class StitchBrokenLinesRule:
         context.lines = result
 
     @staticmethod
-    def _should_stitch(left: str, right: str) -> bool:
+    def _should_stitch(left: str, right: str, lines: Sequence[CleaningLine], right_idx: int) -> bool:
         if _is_stitch_boundary(right):
+            return False
+        if _split_inline_detached_answer_line(right, lines=lines, index=right_idx) is not None:
             return False
         if " | " in left or SECTION_TITLE_RE.fullmatch(left) or DETACHED_ANSWER_HEADER_RE.fullmatch(left):
             return False
-        if _split_inline_detached_answer_line(left) is not None:
+        if _split_inline_detached_answer_line(left, lines=lines, index=right_idx - 1) is not None:
             return False
         if DOC_TITLE_RE.fullmatch(left) and not CANONICAL_NUMBER.match(left):
             return False
@@ -466,19 +572,22 @@ def _parse_range_line(line: str, section_kind: str | None) -> list[_DetachedAnsw
     return entries
 
 
-def _parse_detached_section(lines: Sequence[CleaningLine]) -> list[_DetachedAnswerEntry]:
+def _parse_detached_section(
+    lines: Sequence[CleaningLine],
+    *,
+    first_line_inline_payload: str | None = None,
+) -> list[_DetachedAnswerEntry]:
     entries: list[_DetachedAnswerEntry] = []
     current_section: str | None = None
-    for item in lines:
-        text = item.text
+    for idx, item in enumerate(lines):
+        text = first_line_inline_payload if idx == 0 and first_line_inline_payload is not None else item.text
         sec = _extract_section_kind(text)
         if sec is not None:
             current_section = sec
             continue
-        inline_detached = _split_inline_detached_answer_line(text)
-        if inline_detached is not None:
-            text = inline_detached[1]
-        elif DETACHED_ANSWER_HEADER_RE.fullmatch(text):
+        if idx == 0 and first_line_inline_payload is None and DETACHED_ANSWER_HEADER_RE.fullmatch(text):
+            continue
+        if idx > 0 and DETACHED_ANSWER_HEADER_RE.fullmatch(text):
             continue
 
         # Continuation analysis line for the previous detached answer entry.
@@ -537,20 +646,23 @@ class MergeDetachedAnswersRule:
             return
 
         lines = context.lines
-        answer_spans: list[tuple[int, int]] = []
+        answer_spans: list[tuple[int, int, str | None]] = []
         idx = 0
         while idx < len(lines):
             if _is_detached_answer_header_at(lines, idx):
-                is_inline = _split_inline_detached_answer_line(lines[idx].text) is not None
+                inline_pair = _split_inline_detached_answer_line(lines[idx].text, lines=lines, index=idx)
+                inline_payload = inline_pair[1] if inline_pair is not None else None
                 end = idx + 1
                 while end < len(lines):
                     if _is_detached_answer_header_at(lines, end):
                         break
                     if SECTION_TITLE_RE.fullmatch(lines[end].text) and _looks_like_new_question_section(lines, end):
                         break
+                    if _looks_like_real_question_at(lines, end):
+                        break
                     end += 1
-                if is_inline or end > idx + 1:
-                    answer_spans.append((idx, end))
+                if inline_payload is not None or end > idx + 1:
+                    answer_spans.append((idx, end, inline_payload))
                 idx = end
                 continue
             idx += 1
@@ -561,7 +673,7 @@ class MergeDetachedAnswersRule:
             while tail > 0 and PURE_TRAILING_RANGE_RE.fullmatch(lines[tail - 1].text):
                 tail -= 1
             if tail < len(lines) and tail > 0:
-                answer_spans.append((tail, len(lines)))
+                answer_spans.append((tail, len(lines), None))
 
         if not answer_spans:
             return
@@ -569,8 +681,10 @@ class MergeDetachedAnswersRule:
         # Identify question blocks outside detached answer spans.
         removed_indices: set[int] = set()
         span_entries: list[tuple[int, int, list[_DetachedAnswerEntry]]] = []
-        for start, end in answer_spans:
-            parsed = _parse_detached_section(lines[start:end])
+        for start, end, inline_payload in answer_spans:
+            parsed = _parse_detached_section(
+                lines[start:end], first_line_inline_payload=inline_payload,
+            )
             if parsed:
                 span_entries.append((start, end, parsed))
                 removed_indices.update(range(start, end))
