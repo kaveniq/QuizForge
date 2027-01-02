@@ -4,10 +4,10 @@
 - 📄 将教师下发的 `.docx` 题库抽取为结构化题库，支持作答判题、查看解析、标记异常与人工订正。
 - 🛠️ 按生产级工程标准交付，以 `AGENTS.md` 与 `docs/00`–`11` 文档体系作为唯一事实源。
 
-[![Version](https://img.shields.io/badge/Version-v0.5.0-1a7f37?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v0.6.0-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.5.0-0969da?style=flat-square)](./CHANGELOG.md#v050)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.6.0-0969da?style=flat-square)](./CHANGELOG.md#v060)
 
 ---
 
@@ -18,6 +18,13 @@
 | [**📚 题库与导入**](./docs/04-question-schema.md) | 按课程管理单层题库。上传 `.docx` 后分块抽取六种题型，使用文件哈希检查重复导入。 | `python-docx` `OpenAI SDK` |
 | [**🧩 失败明细与补录**](./docs/05-api-contract.md) | 点击文档名查看失败原因，对照原文重新识别或人工补录。新增题目追加到文档末尾。 | `Alembic` `SQLite` |
 | [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文顺序作答，查看判题结果、参考答案与解析。可回看错题、标记异常并手动订正题目。 | `FastAPI` `Vue 3` |
+| [**📊 轻量测评中台雏形**](./docs/11-eval-harness.md) | 零业务侵入纯标准库测评底座，支持目录自动发现、5 类确定性打分器、基线 Diff 与自包含单文件 HTML 看板。 | `eval_harness` `Python Stdlib` |
+
+#### v0.6.0 版本更新（Release Notes）
+
+- **零业务/零框架侵入的通用测评底座（`backend/eval_harness/`）**。纯 Python 标准库实现（零新增第三方强依赖，零静态导入 `quizforge`/`fastapi`/`starlette`/`sqlalchemy`），提供完整数据契约（`schema.py`）、数据集自动发现与 `manifest.json` 模板生成（`dataset.py`）、插件化 `BaseEvalTarget`/`TargetRegistry`（`target.py`）、5 个 0 元确定性 Code Grader 与 `BaseLLMJudgeGrader` 抽象占位（`graders.py`）、可配置并发度与单条异常隔离的批量执行引擎（`runner.py`）、终端摘要/基线 Diff/自包含单文件 HTML 看板（`reporter.py`）以及 `python -m eval_harness`（`run` / `compare` / `init-manifest`）CLI。
+- **QuizForge 双模式测评适配器（`backend/quizforge/eval_adapter.py`）**。通过动态注册钩子 `register_targets` 注册 `quizforge-pipeline`：`offline` 模式 0 元秒级直连清洗与规则预解析流水线（不调 LLM、不碰数据库）；`e2e` 模式在 `TemporaryDirectory` 内创建全新隔离临时 SQLite 数据库并执行 Alembic 升级到 head，运行完整异步导入链路后自动清理，绝不触碰真实生产库。
+- **配置与安全隔离**。在 `Settings` 与 `backend/.env.example` 新增 `EVAL_DEFAULT_OUTPUT_DIR`、`EVAL_DEFAULT_CONCURRENCY`、`EVAL_DEFAULT_MODE`、`EVAL_DEFAULT_TARGET_MODULE`；在 `.gitignore` 中忽略 `eval_reports/`、`eval_dataset/` 与 `*.eval-run.json`；新增 [docs/11-eval-harness.md](./docs/11-eval-harness.md) 使用指南。本版本无数据库结构变更。
 
 #### v0.5.0 版本更新（Release Notes）
 
@@ -122,6 +129,10 @@ Set-Location ..
 | `APP_HOST` | `127.0.0.1` | 一键启动时后端的监听地址。 |
 | `APP_PORT` | `8000` | 一键启动时后端的监听端口。 |
 | `STARTUP_TIMEOUT_SECONDS` | `30` | 启动器等待后端健康检查通过的最长秒数。 |
+| `EVAL_DEFAULT_OUTPUT_DIR` | `eval_reports` | 测评中台默认 JSON/HTML 报告输出目录。 |
+| `EVAL_DEFAULT_CONCURRENCY` | `1` | 测评中台默认样本并发度。 |
+| `EVAL_DEFAULT_MODE` | `offline` | 测评中台默认运行模式（`offline` 或 `e2e`）。 |
+| `EVAL_DEFAULT_TARGET_MODULE` | `quizforge.eval_adapter` | 测评中台 CLI 默认动态加载的目标适配器模块。 |
 
 #### 1. 环境准备
 
@@ -148,7 +159,7 @@ npm install
 npm run dev
 ```
 
-手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.5.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.6.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
 
 ---
 
@@ -206,10 +217,11 @@ v0.2.0 新增查看文档失败明细与单条订正补录：展开题库后点�
 | [docs/08-git-workflow.md](./docs/08-git-workflow.md) | 分支、提交、版本、回滚规程 |
 | [docs/09-operations.md](./docs/09-operations.md) | 配置变量、启动、日志、备份恢复 |
 | [docs/10-roadmap.md](./docs/10-roadmap.md) | 版本路线与变更流程 |
+| [docs/11-eval-harness.md](./docs/11-eval-harness.md) | 轻量测评中台雏形使用指南（CLI、轻标注与多 Agent 扩展） |
 | [docs/11-traceability.md](./docs/11-traceability.md) | 需求追踪矩阵与验收脚本 |
 
 **实现者阅读顺序**：`AGENTS.md` → `docs/00-charter.md` → `docs/01-requirements.md` → 按任务选读 `02`–`05` → 实现前读 `06`、`07`；提交前读 `08`；运行部署读 `09`。
 
 ---
 
-<sub>✨ QuizForge v0.5.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>
+<sub>✨ QuizForge v0.6.0 · ⚡ 文档即契约，模板排版参考自 kaveniq/kaveniq</sub>

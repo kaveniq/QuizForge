@@ -47,6 +47,10 @@ FR-04、FR-06。统一前后端带编号下划线与普通下划线空位识别�
 
 FR-02、FR-04、FR-05、FR-06、NFR-01/03/05。升级 `DocxParser` 按真实阅读顺序保序提取段落与表格（合并单元格去重）；在零侵入 `quizforge/pipeline/` 构建可插拔脏数据清洗规则链（异常字符清理、页眉页脚/水印/页码剔除、断行智能缝合、标点与题型标记规整、题答分离自动对齐）与零重叠按题原子切块；持久化标准干净文本中间资产（Alembic `005`）并开放只读预览/下载 API；去重跳过计数与待处理失败明细彻底分家。
 
+### v0.6.0 — 轻量测评中台雏形（Eval Harness）
+
+构建 100% 零业务/零框架侵入、纯标准库的通用测评底座 `backend/eval_harness/`（数据契约、数据集自动发现与 `manifest.json` 模板生成、Target 注册表、5 个确定性 Code Grader 与 `BaseLLMJudgeGrader` 抽象占位、批量并发隔离执行引擎、基线 Diff 对比与自包含单文件 HTML 看板、CLI `run` / `compare` / `init-manifest`）；提供 QuizForge 双模式适配器 `backend/quizforge/eval_adapter.py`（`offline` 0 元规则链路与 `e2e` 隔离临时 SQLite + Alembic 升级全链路）。本版本无数据库结构变更。
+
 ### v1.0.0 — 多格式与协作
 - 支持 PDF、图片（OCR）、旧版 `.doc`
 - 题库导出/分享（JSON 包）

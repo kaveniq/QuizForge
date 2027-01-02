@@ -42,6 +42,10 @@
 | `APP_HOST` | 否 | `127.0.0.1` | 后端监听地址 |
 | `APP_PORT` | 否 | `8000` | 后端监听端口 |
 | `STARTUP_TIMEOUT_SECONDS` | 否 | `30` | Windows 启动器等待健康检查就绪的时间 |
+| `EVAL_DEFAULT_OUTPUT_DIR` | 否 | `eval_reports` | 测评中台默认 JSON/HTML 报告输出目录 |
+| `EVAL_DEFAULT_CONCURRENCY` | 否 | `1` | 测评中台默认样本并发度（至少 1） |
+| `EVAL_DEFAULT_MODE` | 否 | `offline` | 测评中台默认运行模式（`offline` 或 `e2e`） |
+| `EVAL_DEFAULT_TARGET_MODULE` | 否 | `quizforge.eval_adapter` | 测评中台 CLI 默认动态加载的目标适配器模块 |
 
 `.env.example` 必须与上表完全一致（值用占位符，不含真实密钥）。
 

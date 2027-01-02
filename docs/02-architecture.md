@@ -112,3 +112,12 @@
   4. 同步/异步导入因 `content_hash` 命中的重复题仅累加去重跳过计数，不写入 `extraction_failures` 失败明细表，也不计入失败计数。
 - 理由：解决真实教师题库常见的表格排版错位、PDF 转 Word 断行、页眉水印干扰、题答分离以及重复题污染待处理失败列表的问题。
 - 约束：所有清洗开关与阈值统一经 `Settings` 与 `.env.example` 注入，禁止硬编码。
+
+### ADR-010 v0.6.0 零业务耦合测评中台雏形（Eval Harness）
+- 决策：
+  1. 在 `backend/eval_harness/` 构建仅依赖 Python 标准库的通用测评底座（`schema`、`dataset`、`target`、`graders`、`runner`、`reporter`、`cli`），严禁静态导入 `quizforge`、`fastapi`、`starlette` 或 `sqlalchemy`。
+  2. 通过 `TargetRegistry` 与 `importlib` 动态加载适配器模块，QuizForge 侧仅在 `backend/quizforge/eval_adapter.py` 实现 `QuizForgePipelineTarget`（支持 `offline` 0 元规则流水线与 `e2e` 隔离临时 SQLite + Alembic 升级全流程）。
+  3. 内置 5 个 0 元确定性 Code Grader（`ExecutionGrader`、`QuestionCountGrader`、`FailureRateGrader`、`SpotCheckGrader`、`CanonicalQualityGrader`），并预留零模型耦合的 `BaseLLMJudgeGrader` 抽象基类。
+  4. 测评报告输出不可变 JSON `RunRecord` 与完全自包含的单文件 HTML 看板，支持 `--compare` 基线回归对比。
+- 理由：在零额外第三方强依赖前提下建立真实样本量化回归门禁，同时保持测评底座可随时整目录抽离复用于其他 Agent 项目。
+- 约束：默认输出目录、并发度、模式与适配器模块均经 `Settings` / `.env.example` / CLI 参数注入；`eval_reports/` 与 `eval_dataset/` 加入 `.gitignore`。

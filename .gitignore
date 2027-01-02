@@ -7,3 +7,6 @@ dist/
 *.db
 *.log
 .pytest_cache/
+eval_reports/
+eval_dataset/
+*.eval-run.json
