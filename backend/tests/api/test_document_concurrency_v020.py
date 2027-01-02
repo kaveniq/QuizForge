@@ -23,16 +23,7 @@ from quizforge.services.bank_service import BankService
 from quizforge.services.extraction_service import ExtractionService
 from tests.api.test_documents_api import _docx
 from tests.conftest import FakeLLMClient, create_test_app
-
-
-class _BarrierLLM(FakeLLMClient):
-    def __init__(self, barrier: threading.Barrier) -> None:
-        super().__init__()
-        self._barrier = barrier
-
-    def extract(self, text: str, validation_error: str | None = None) -> str:
-        self._barrier.wait(timeout=10)
-        return super().extract(text, validation_error)
+from tests.helpers import wait_job
 
 
 @pytest.fixture
@@ -73,8 +64,6 @@ def test_concurrent_duplicate_upload_one_success_one_409(
 ) -> None:
     settings, engine = sqlite_file_db
     barrier = threading.Barrier(2)
-    llm = _BarrierLLM(barrier)
-    app = _documents_app(settings, engine, llm)
 
     with create_session_factory(engine)() as session:
         bank_id = BankService(session, settings).create_bank("并发上传").id
@@ -84,14 +73,24 @@ def test_concurrent_duplicate_upload_one_success_one_409(
     payload = {"bank_id": bank_id}
     files = {"file": (filename, content, mime)}
 
+    results: list[tuple[int, dict]] = []
+
     def post_upload() -> int:
+        # One app (and one import manager / event loop) per simulated process.
+        app = _documents_app(settings, engine, FakeLLMClient())
         with TestClient(app, raise_server_exceptions=False) as client:
-            return client.post("/api/v1/documents", data=payload, files=files).status_code
+            barrier.wait(timeout=10)
+            response = client.post("/api/v1/documents", data=payload, files=files)
+            if response.status_code == 202:
+                wait_job(client, response.json()["job_id"])
+            results.append((response.status_code, response.json()))
+            return response.status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = list(pool.map(lambda _: post_upload(), range(2)))
 
-    assert sorted(statuses) == [201, 409]
+    # v0.4.0: the race is decided when the upload is accepted (202 vs 409).
+    assert sorted(statuses) == [202, 409]
     with create_session_factory(engine)() as session:
         assert session.scalar(select(func.count()).select_from(Document)) == 1
         assert session.scalar(select(func.count()).select_from(Question)) > 0
@@ -115,8 +114,9 @@ def test_concurrent_recover_failure_creates_single_question(
             data={"bank_id": bank_id},
             files={"file": (filename, content, mime)},
         )
-        assert created.status_code == 201
-        document_id = created.json()["document"]["id"]
+        assert created.status_code == 202
+        document_id = created.json()["document_id"]
+        wait_job(client, created.json()["job_id"])
         failures = client.get(f"/api/v1/documents/{document_id}/extraction-failures").json()
         failure_id = next(item["id"] for item in failures["items"] if item["status"] == "pending")
 

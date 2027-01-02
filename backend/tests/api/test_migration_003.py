@@ -9,10 +9,8 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import select, text
-from quizforge.domain.enums import QuestionType
-from quizforge.persistence.database import create_database_engine, create_session_factory
-from quizforge.persistence.models import AnswerRecord, ExtractionFailureRecord, Question
+from sqlalchemy import text
+from quizforge.persistence.database import create_database_engine
 
 MIGRATIONS = (
     Path(__file__).resolve().parents[2] / "quizforge" / "persistence" / "migrations"
@@ -88,22 +86,21 @@ def test_migration_003_preserves_questions_answers_and_blank_excerpt_failures(
         config.attributes["connection"] = connection
         command.upgrade(config, "003")
 
-    with create_session_factory(engine)() as session:
-        question = session.scalar(select(Question).where(Question.id == 1))
-        assert question is not None
-        assert question.type is QuestionType.SINGLE
-        assert question.stem == "旧题"
-        assert question.key_points is None
+    # v0.4.0: the ORM models now include 004 columns, so verify revision 003 with raw SQL.
+    with engine.connect() as connection:
+        question = connection.execute(
+            text("SELECT type, stem, key_points FROM questions WHERE id = 1")
+        ).one()
+        assert (question.type, question.stem, question.key_points) == ("single", "旧题", None)
 
-        record = session.scalar(select(AnswerRecord).where(AnswerRecord.id == 1))
-        assert record is not None
-        assert record.user_answer == "B"
-        assert record.is_correct is False
-        assert record.judge_mode is None
+        record = connection.execute(
+            text("SELECT user_answer, is_correct, judge_mode FROM answer_records WHERE id = 1")
+        ).one()
+        assert (record.user_answer, record.is_correct, record.judge_mode) == ("B", 0, None)
 
-        failure = session.scalar(select(ExtractionFailureRecord))
-        assert failure is not None
-        assert failure.source_excerpt is None
-        assert failure.retry_question_ids is None
+        failure = connection.execute(
+            text("SELECT source_excerpt, retry_question_ids FROM extraction_failures")
+        ).one()
+        assert (failure.source_excerpt, failure.retry_question_ids) == (None, None)
 
     engine.dispose()
