@@ -28,6 +28,39 @@ def create_bank(client: TestClient) -> int:
     return response.json()["id"]
 
 
+def test_enumerated_short_answer_stays_with_its_question_after_upload(client: TestClient) -> None:
+    first = "1. 选择红色？\nA. 红\nB. 蓝"
+    second = "2. 请列出两个步骤。\n答案：1. 开机 2. 登录"
+    third = "3. 天空是蓝色。\n答案：对"
+    content = make_docx("\n".join((first, second, third)).splitlines())
+    _, job = upload_and_wait(client, create_bank(client), "简答步骤.docx", content)
+    asset = client.get(f"/api/v1/documents/{job['document_id']}/canonical-text")
+    assert asset.status_code == 200
+    assert asset.json()["canonical_text"] == "\n\n".join((first, second, third))
+    assert asset.json()["cleaning_summary"]["detached_answers_merged"] == 0
+
+
+def test_detached_analysis_continuation_reaches_correct_stored_question(client: TestClient) -> None:
+    content = make_docx([
+        "1. 选红色？", "A. 红", "B. 蓝", "2. 选蓝色？", "A. 红", "B. 蓝",
+        "参考答案：", "1.A", "解析：红色对应甲。", "2.B",
+    ])
+    _, job = upload_and_wait(client, create_bank(client), "题答解析.docx", content)
+    doc_id = job["document_id"]
+    assert job["status"] == "success" and job["rule_extracted_count"] == 2
+    assert job["failed_items_count"] == job["llm_extracted_count"] == 0
+    asset = client.get(f"/api/v1/documents/{doc_id}/canonical-text").json()
+    assert asset["cleaning_summary"]["detached_answers_merged"] == 2
+    assert asset["canonical_text"] == (
+        "1. 选红色？\nA. 红\nB. 蓝\n答案：A\n解析：红色对应甲。\n\n"
+        "2. 选蓝色？\nA. 红\nB. 蓝\n答案：B"
+    )
+    rows = client.get("/api/v1/assets/questions", params={"document_id": doc_id}).json()["items"]
+    assert [(row["question_no"], row["answer"], row["analysis"]) for row in rows] == [
+        ("1", "A", "红色对应甲。"), ("2", "B", ""),
+    ]
+
+
 def test_mixed_exam_asset_preview_download_and_progress(
     client: TestClient, db_engine: Engine, dirty_exam: Path,
 ) -> None:
