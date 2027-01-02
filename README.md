@@ -7,19 +7,25 @@
 [![Version](https://img.shields.io/badge/Version-v0.3.0-1a7f37?style=flat-square)](./CHANGELOG.md)
 [![GitHub](https://img.shields.io/badge/GitHub-kaveniq%2FQuizForge-24292f?style=flat-square&logo=github&logoColor=white)](https://github.com/kaveniq/QuizForge)
 [![Docs](https://img.shields.io/badge/Docs-00--11_Specs-0969da?style=flat-square)](./docs/00-charter.md)
-[![Changelog](https://img.shields.io/badge/Changelog-v0.2.0-0969da?style=flat-square)](./CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v0.3.0-0969da?style=flat-square)](./CHANGELOG.md#v030)
 
 ---
 
 ### 🚀 核心功能与版本亮点
 
-v0.3.0 增加填空、名词解释与简答。刷题页按题型筛选并显示数量。填空逐空判题，主观题支持 AI 判题及降级自评，新增题型可以改判和撤销。文档失败明细支持重新识别有原文的单条记录或整份文档。
-
 | 模块 | 能力概述与当前状态 | 核心技术 |
 | :--- | :--- | :--- |
 | [**📚 题库与导入**](./docs/04-question-schema.md) | 按课程管理单层题库。上传 `.docx` 后分块抽取六种题型，使用文件哈希检查重复导入。 | `python-docx` `OpenAI SDK` |
-| [**🧩 失败明细与补录 *(v0.2.0)***](./CHANGELOG.md) | 展开题库查看导入时间与计数；点击文档名对照原文与识别字段人工订正并单条补录，追加至文档刷题顺序末尾。 | `Alembic` `SQLite` |
-| [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文档顺序出题并本地归一化判题，展示参考答案与解析；提供错题列表、异常标记清单与人工编辑订正。 | `FastAPI` `Vue 3` |
+| [**🧩 失败明细与补录**](./docs/05-api-contract.md) | 点击文档名查看失败原因，对照原文重新识别或人工补录。新增题目追加到文档末尾。 | `Alembic` `SQLite` |
+| [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文顺序作答，查看判题结果、参考答案与解析。可回看错题、标记异常并手动订正题目。 | `FastAPI` `Vue 3` |
+
+#### v0.3.0 版本更新（Release Notes）
+
+- **六种题型**。导入、编辑和补录支持单选、多选、判断、填空、名词解释与简答。刷题页显示各题型数量，可筛选某一题型继续练习。
+- **填空判题**。按空位顺序匹配，忽略首尾空白及大小写并归一化全半角。每空命中任一已录入的同义答案即算该空正确，全部命中才算整题正确。提交后可查看逐空结果、手动改判整题或撤销改判。
+- **主观题判题**。名词解释和简答默认由 AI 对照参考答案与采分点作语义判断，显示对错和评语。AI 不可用时转为待自评，可对照参考答案自行判定。待自评记录排除在错题与正确率统计之外，已判结果支持改判和撤销。
+- **失败项重新识别**。在文档明细中可重试单条记录，也可一键处理整份文档的失败项。只对留有原文的待处理项调用模型，跳过已解决项和缺原文的历史项。新题经校验、去重后追加；缺原文但有明细的条目仍可人工补录。
+- **Windows 启动与升级**。仓库根目录提供 `start.bat` 和 `start.ps1`，默认由后端在同一端口提供页面与 API，开发模式同时启动 Vite 和热重载后端。旧库备份后手动升级到 Alembic `003`。新增五项配置见下方「本地运行」。
 
 ---
 
@@ -51,15 +57,24 @@ Windows 完成后端初始配置和显式建库后，双击仓库根目录的 `s
 Set-Location backend
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# 在 .env 中填写 LLM_API_KEY，供文档抽取和 AI 判题使用
 .venv\Scripts\python.exe -m quizforge.init_db
 Set-Location ..
 .\start.bat
 ```
 
-升级现有库前请先按下节备份。日常启动会检查库结构，旧库需要手动迁移。开发模式运行 `start.bat --dev` 或 `.\start.ps1 -Dev`。用 Ctrl+C 或关闭启动窗口结束服务。
+日常启动可双击 `start.bat` 或在 PowerShell 执行 `.\start.ps1`，浏览器默认打开 `http://127.0.0.1:8000`。更新源码后如已有旧构建，请先在 `frontend` 执行 `npm run build` 刷新页面。联调时执行 `.\start.bat --dev` 或 `.\start.ps1 -Dev`。用 Ctrl+C 或关闭启动窗口结束服务。旧库请先按「版本升级」备份并迁移。
 
-在 `backend/.env` 中可设置 `SUBJECTIVE_JUDGE_MODE=ai` 或 `self_eval`。新增的启动配置包括 `FRONTEND_DIST_DIR`（默认 `frontend/dist`）、`APP_HOST`（默认 `127.0.0.1`）、`APP_PORT`（默认 `8000`）和 `STARTUP_TIMEOUT_SECONDS`（默认 30 秒）。
+在 `backend/.env` 中可调整以下 v0.3.0 配置。
+
+| 配置项 | 默认值 | 用途 |
+| :--- | :--- | :--- |
+| `SUBJECTIVE_JUDGE_MODE` | `ai` | 主观题使用 AI 判题，设为 `self_eval` 可直接自评。 |
+| `FRONTEND_DIST_DIR` | `frontend/dist` | 后端托管的前端构建目录，相对路径从仓库根目录算起。 |
+| `APP_HOST` | `127.0.0.1` | 一键启动时后端的监听地址。 |
+| `APP_PORT` | `8000` | 一键启动时后端的监听端口。 |
+| `STARTUP_TIMEOUT_SECONDS` | `30` | 启动器等待后端健康检查通过的最长秒数。 |
 
 #### 1. 环境准备
 
@@ -86,7 +101,7 @@ npm install
 npm run dev
 ```
 
-启动后访问 `http://localhost:5173`，健康检查端点 `GET http://localhost:8000/health` 返回 `{"status":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
+手动联调时访问 `http://localhost:5173`。默认后端的 `GET http://localhost:8000/health` 返回 `{"status":"ok","version":"0.3.0","db":"ok"}`。更多配置与运维细节见 [09-operations.md](./docs/09-operations.md)。
 
 ---
 
