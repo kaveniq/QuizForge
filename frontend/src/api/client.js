@@ -83,7 +83,10 @@ async function request(path, options = {}) {
         ...options.headers,
       },
     })
-  } catch {
+  } catch (error) {
+    if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') {
+      throw error
+    }
     throw new ApiError(
       'NETWORK_ERROR',
       '网络连接失败，请确认后端服务已启动',
@@ -169,9 +172,9 @@ export function getDocumentImportStatus(documentId) {
   return request(`${API_V1}/documents/${documentId}/import-status`)
 }
 
-/** @param {number} documentId */
-export function getDocumentCanonicalText(documentId) {
-  return request(`${API_V1}/documents/${documentId}/canonical-text`)
+/** @param {number} documentId @param {RequestInit} [options] */
+export function getDocumentCanonicalText(documentId, options = {}) {
+  return request(`${API_V1}/documents/${documentId}/canonical-text`, options)
 }
 
 /** @param {number} documentId @param {'md' | 'txt'} [format] */

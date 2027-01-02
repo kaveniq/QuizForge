@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ImportProgress from '@/components/ImportProgress.vue'
 import { isImporting, useImportPolling } from '@/importPolling'
@@ -54,6 +54,9 @@ const exporting = ref(false)
 const exportError = ref('')
 const copied = ref(false)
 let loadSequence = 0
+let canonicalSequence = 0
+let canonicalAbortController = null
+let exportSequence = 0
 
 const backLink = computed(() => ({
   name: 'banks',
@@ -104,25 +107,47 @@ function changePage(offset) {
   loadPage(offset)
 }
 
+function abortCanonicalPreview() {
+  canonicalSequence += 1
+  if (canonicalAbortController) {
+    canonicalAbortController.abort()
+    canonicalAbortController = null
+  }
+}
+
 async function openCanonicalPreview() {
+  abortCanonicalPreview()
+  const sequence = canonicalSequence
   const id = documentId.value
+  const controller = new AbortController()
+  canonicalAbortController = controller
   canonicalOpen.value = true
   canonicalLoading.value = true
+  canonicalData.value = null
   canonicalError.value = ''
   copied.value = false
   try {
-    const data = await getDocumentCanonicalText(id)
-    if (id !== documentId.value) return
+    const data = await getDocumentCanonicalText(id, { signal: controller.signal })
+    if (sequence !== canonicalSequence || id !== documentId.value) return
     canonicalData.value = data
   } catch (error) {
-    if (id === documentId.value) canonicalError.value = formatApiErrorMessage(error)
+    if (sequence !== canonicalSequence || id !== documentId.value) return
+    if (error && typeof error === 'object' && error.name === 'AbortError') return
+    canonicalError.value = formatApiErrorMessage(error)
   } finally {
-    if (id === documentId.value) canonicalLoading.value = false
+    if (sequence === canonicalSequence) {
+      canonicalLoading.value = false
+      if (canonicalAbortController === controller) {
+        canonicalAbortController = null
+      }
+    }
   }
 }
 
 function closeCanonicalPreview() {
+  abortCanonicalPreview()
   canonicalOpen.value = false
+  canonicalLoading.value = false
   copied.value = false
 }
 
@@ -139,14 +164,20 @@ async function copyCanonicalText() {
 
 async function exportCanonicalText() {
   if (exporting.value) return
+  const sequence = ++exportSequence
+  const id = documentId.value
   exporting.value = true
   exportError.value = ''
   try {
-    await downloadDocumentCanonicalText(documentId.value, 'md')
+    await downloadDocumentCanonicalText(id, 'md')
   } catch (error) {
-    exportError.value = formatApiErrorMessage(error)
+    if (sequence === exportSequence && id === documentId.value) {
+      exportError.value = formatApiErrorMessage(error)
+    }
   } finally {
-    exporting.value = false
+    if (sequence === exportSequence) {
+      exporting.value = false
+    }
   }
 }
 
@@ -204,18 +235,26 @@ useImportPolling(() => isImporting(page.value?.document.latest_import_job) && do
 })
 
 watch(documentId, () => {
+  abortCanonicalPreview()
+  exportSequence += 1
   page.value = null
   statusFilter.value = 'all'
   editingId.value = null
   feedback.value = ''
   retryError.value = ''
   canonicalOpen.value = false
+  canonicalLoading.value = false
   canonicalData.value = null
   canonicalError.value = ''
+  exporting.value = false
   exportError.value = ''
   copied.value = false
   loadPage(0)
 }, { immediate: true })
+
+onBeforeUnmount(() => {
+  abortCanonicalPreview()
+})
 </script>
 
 <template>
