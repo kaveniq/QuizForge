@@ -65,17 +65,21 @@ SECTION_TITLE_RE = re.compile(
 DOC_TITLE_RE = re.compile(
     r".*(?:题库|试卷|测试卷|练习题?|练习卷|习题|样本)(?:\s*[（(][^（）()]*[）)])?$"
 )
+_EXPLICIT_DETACHED_TITLE = (
+    r"(?:参考答案|标准答案|试题答案)(?:汇总|部分|及解析|与解析)?"
+    r"|答案(?:汇总|部分|及解析|与解析)"
+)
 DETACHED_ANSWER_HEADER_RE = re.compile(
-    r"^(?:[一二三四五六七八九十]+[、.\s]*)?"
-    r"(?:【(?:参考|正确|标准)?答案(?:汇总|部分|及解析|与解析)?】|"
-    r"(?:参考|正确|标准)?答案(?:汇总|部分|及解析|与解析)?|试题答案)"
-    r"[：:。]?(?:\s*[（(][^（）()]*[）)])?$"
+    rf"^(?:[一二三四五六七八九十]+[、.\s]*)?"
+    rf"(?:【(?:{_EXPLICIT_DETACHED_TITLE})】|(?:{_EXPLICIT_DETACHED_TITLE}))"
+    rf"[：:。]?(?:\s*[（(][^（）()]*[）)])?$"
 )
 INLINE_DETACHED_ANSWER_PREFIX_RE = re.compile(
-    r"^(?:[一二三四五六七八九十]+[、.\s]*)?"
-    r"(?:【(?:参考|正确|标准)?答案(?:汇总|部分|及解析|与解析)?】\s*[：:]?|"
-    r"(?:参考|正确|标准)?答案(?:汇总|部分|及解析|与解析)?\s*[：:]|"
-    r"试题答案\s*[：:]?)\s*"
+    rf"^(?:[一二三四五六七八九十]+[、.\s]*)?"
+    rf"(?:【(?:{_EXPLICIT_DETACHED_TITLE})】\s*[：:]?|(?:{_EXPLICIT_DETACHED_TITLE})\s*[：:])\s*"
+)
+INLINE_ANSWER_START_RE = re.compile(
+    r"^(?:【(?:参考|正确|标准)?答案】|(?:参考|正确|标准)?答案\s*[：:])"
 )
 BARE_CONTINUATION_PREFIX_RE = re.compile(
     r"^(?:"
@@ -111,6 +115,9 @@ _SENTENCE_END_CHARS = frozenset("。！？!?；;：:")
 _RANGE_ENTRY_RE = re.compile(r"(?:^|\s)(\d+)\s*[-~—–～]\s*(\d+)\s*[.．、:：\s]\s*")
 _INLINE_ANSWER_ITEM_RE = re.compile(
     r"(?:^|\s)(?:(\d+)\s*[.．、:：)）]|[（(【\[]\s*(\d+)\s*[）)】\]])\s*"
+)
+_INLINE_ANSWER_ITEM_START_RE = re.compile(
+    r"^(?:(\d+)\s*[.．、:：)）]|[（(【\[]\s*(\d+)\s*[）)】\]])\s*"
 )
 _TRAILING_PAREN_ANALYSIS_RE = re.compile(
     r"[（(]\s*(?:【(?:答案|参考)?解析】|(?:答案|参考)?解析\s*[：:]?)\s*(.+?)\s*[）)]$"
@@ -231,7 +238,7 @@ def _line_is_detached_continuation_item(lines: Sequence[CleaningLine], index: in
 
 
 def _looks_like_real_question_at(lines: Sequence[CleaningLine], index: int) -> bool:
-    """Return True when a numbered line starts a real question instead of a detached answer entry."""
+    """Return True when a numbered line starts a real question (stem/options/inline answer), never an answer+analysis entry."""
     text = lines[index].text
     if not (CANONICAL_NUMBER.match(text) or QUESTION_NUMBER_PREFIX.match(text)):
         return False
@@ -245,7 +252,32 @@ def _looks_like_real_question_at(lines: Sequence[CleaningLine], index: int) -> b
         return True
     if index + 1 < len(lines):
         nxt = lines[index + 1].text
-        if OPTION_LINE_PREFIX.match(nxt) or ANSWER_OR_ANALYSIS_START.match(nxt):
+        # Inside a detached answer section, "解析：..." belongs to the current answer entry, not a new question.
+        if OPTION_LINE_PREFIX.match(nxt) or INLINE_ANSWER_START_RE.match(nxt):
+            return True
+    return False
+
+
+def _find_section_end_for_detached(lines: Sequence[CleaningLine], start_idx: int) -> int:
+    """Scan forward from a detached answer header to EOF, next detached header, or next question section."""
+    end = start_idx + 1
+    while end < len(lines):
+        text = lines[end].text
+        if DETACHED_ANSWER_HEADER_RE.fullmatch(text):
+            break
+        if SECTION_TITLE_RE.fullmatch(text) and _looks_like_new_question_section(lines, end):
+            break
+        end += 1
+    return end
+
+
+def _span_contains_real_question(lines: Sequence[CleaningLine], start_idx: int, end_idx: int) -> bool:
+    """Return True if any line in [start_idx, end_idx) represents a new question with stem/options."""
+    for pos in range(start_idx, end_idx):
+        text = lines[pos].text
+        if OPTION_LINE_PREFIX.match(text):
+            return True
+        if _looks_like_real_question_at(lines, pos):
             return True
     return False
 
@@ -256,7 +288,7 @@ def _split_inline_detached_answer_line(
     lines: Sequence[CleaningLine] | None = None,
     index: int | None = None,
 ) -> tuple[str, str] | None:
-    """Detect a detached-answer header with inline entries (e.g. '参考答案：2.B 1.A' or '参考答案：1.A\\n2.B')."""
+    """Detect an explicit detached-answer section header with inline entries on the same line."""
     match = INLINE_DETACHED_ANSWER_PREFIX_RE.match(text)
     if not match:
         return None
@@ -264,6 +296,12 @@ def _split_inline_detached_answer_line(
     rest = text[match.end():].strip()
     if not rest:
         return None
+
+    # When full line context is available, enforce section-end / document-end placement.
+    if lines is not None and index is not None:
+        end = _find_section_end_for_detached(lines, index)
+        if _span_contains_real_question(lines, index + 1, end):
+            return None
 
     # Range-compressed answer table (e.g. "参考答案：1-5 ABCDA" or "参考答案：1-203 AAA...").
     if _RANGE_ENTRY_RE.search(rest):
@@ -277,8 +315,8 @@ def _split_inline_detached_answer_line(
     if not item_nos:
         return None
 
-    # When full line context is available, require alignment with preceding unanswered questions
-    # so enumerated subjective answers (e.g. "1. 列出步骤\n答案：1. 开机 2. 登录") are never misread.
+    # Require alignment with preceding unanswered questions so single-question enumerated answers
+    # are never misread or split across earlier questions.
     if lines is not None and index is not None:
         unanswered = _preceding_unanswered_question_nos(lines, index)
         if len(unanswered) < 2:
@@ -286,33 +324,29 @@ def _split_inline_detached_answer_line(
         if len(item_nos) >= 2:
             matched = {no for no in item_nos if no in unanswered}
             return (header, rest) if len(matched) >= 2 else None
-        # Single inline entry on header line (e.g. "参考答案：1.A" followed by "2.B").
-        if item_nos[0] in unanswered and _line_is_detached_continuation_item(lines, index + 1):
+        # Single inline entry on header line (e.g. "参考答案：1.A\n2.B" or "参考答案：1.A\n解析：...\n2.B").
+        if item_nos[0] in unanswered and any(
+            _line_is_detached_continuation_item(lines, pos) for pos in range(index + 1, end)
+        ):
             return header, rest
         return None
 
-    # Context-free fallback (only for multi-item inline tables).
+    # Context-free fallback (only for multi-item inline tables with explicit detached section header).
     if len(item_nos) >= 2:
         return header, rest
     return None
 
 
-def _is_detached_answer_header_at(lines: list[CleaningLine], index: int) -> bool:
+def _is_detached_answer_header_at(lines: Sequence[CleaningLine], index: int) -> bool:
     text = lines[index].text
     if _split_inline_detached_answer_line(text, lines=lines, index=index) is not None:
         return True
     if not DETACHED_ANSWER_HEADER_RE.fullmatch(text):
         return False
-    # A standalone "答案：" immediately before a single non-numbered answer token belongs to the question above.
-    if text in {"答案：", "答案:"} and index + 1 < len(lines):
-        nxt = lines[index + 1].text
-        if not (
-            QUESTION_NUMBER_PREFIX.match(nxt)
-            or DETACHED_RANGE_LINE.match(nxt)
-            or SECTION_TITLE_RE.fullmatch(nxt)
-        ):
-            return False
-    return True
+    end = _find_section_end_for_detached(lines, index)
+    if end <= index + 1:
+        return False
+    return not _span_contains_real_question(lines, index + 1, end)
 
 
 class CleanControlAndWhitespaceRule:
@@ -577,63 +611,101 @@ def _parse_detached_section(
     *,
     first_line_inline_payload: str | None = None,
 ) -> list[_DetachedAnswerEntry]:
+    """Parse a detached answer section using a state machine.
+
+    Numbered lines open new entries; following analysis lines ('解析：' / '【解析】') and
+    non-numbered, non-section continuation lines belong to the active entry.
+    """
     entries: list[_DetachedAnswerEntry] = []
     current_section: str | None = None
+    current_entry: _DetachedAnswerEntry | None = None
+    in_analysis = False
+
     for idx, item in enumerate(lines):
         text = first_line_inline_payload if idx == 0 and first_line_inline_payload is not None else item.text
         sec = _extract_section_kind(text)
         if sec is not None:
             current_section = sec
+            current_entry = None
+            in_analysis = False
             continue
         if idx == 0 and first_line_inline_payload is None and DETACHED_ANSWER_HEADER_RE.fullmatch(text):
             continue
         if idx > 0 and DETACHED_ANSWER_HEADER_RE.fullmatch(text):
             continue
 
-        # Continuation analysis line for the previous detached answer entry.
-        if text.startswith("解析：") and entries:
-            extra = text[len("解析："):].strip()
-            if extra:
-                entries[-1].analysis = (
-                    f"{entries[-1].analysis}\n{extra}".strip() if entries[-1].analysis else extra
-                )
+        # Analysis line ('解析：...' or '【解析】...') belongs to the active answer entry.
+        analysis_match = ANALYSIS_TAG_RE.match(text)
+        if analysis_match:
+            if current_entry is not None:
+                extra = text[analysis_match.end():].strip()
+                if extra:
+                    current_entry.analysis = (
+                        f"{current_entry.analysis}\n{extra}".strip()
+                        if current_entry.analysis
+                        else extra
+                    )
+                in_analysis = True
             continue
 
         # Range-compressed answers (e.g., "1-5 ABCDA" or "1-5 ABCDA 6-10 BCDAA").
         range_entries = _parse_range_line(text, current_section)
         if range_entries:
             entries.extend(range_entries)
+            current_entry = entries[-1]
+            in_analysis = False
             continue
 
-        # Inline multi-item or single-item numbered answers.
-        item_matches = list(_INLINE_ANSWER_ITEM_RE.finditer(text))
-        if item_matches:
+        # Numbered answer line (single-item or inline multi-item).
+        if _INLINE_ANSWER_ITEM_START_RE.match(text):
+            item_matches = list(_INLINE_ANSWER_ITEM_RE.finditer(text))
             if len(item_matches) == 1:
                 num = item_matches[0].group(1) or item_matches[0].group(2)
                 ans, ana = _split_answer_and_analysis(text[item_matches[0].end():])
                 if num and ans:
-                    entries.append(_DetachedAnswerEntry(num, ans, ana, current_section))
+                    entry = _DetachedAnswerEntry(num, ans, ana, current_section)
+                    entries.append(entry)
+                    current_entry = entry
+                    in_analysis = bool(ana)
             else:
                 for i, match in enumerate(item_matches):
                     num = match.group(1) or match.group(2)
                     end = item_matches[i + 1].start() if i + 1 < len(item_matches) else len(text)
                     ans, ana = _split_answer_and_analysis(text[match.end():end])
                     if num and ans:
-                        entries.append(_DetachedAnswerEntry(num, ans, ana, current_section))
+                        entry = _DetachedAnswerEntry(num, ans, ana, current_section)
+                        entries.append(entry)
+                        current_entry = entry
+                        in_analysis = bool(ana)
+            continue
+
+        # Non-numbered, non-section continuation line belongs to the active entry.
+        if current_entry is not None and text:
+            if in_analysis:
+                current_entry.analysis = (
+                    f"{current_entry.analysis}\n{text}".strip()
+                    if current_entry.analysis
+                    else text
+                )
+            else:
+                current_entry.answer = f"{current_entry.answer}\n{text}".strip()
+
     return entries
 
 
-def _looks_like_new_question_section(lines: list[CleaningLine], section_idx: int) -> bool:
+def _looks_like_new_question_section(lines: Sequence[CleaningLine], section_idx: int) -> bool:
     """Return True if a section header inside a detached-answer block actually starts a new question section."""
-    # Look ahead at the first few lines after section_idx.
     for probe in range(section_idx + 1, min(section_idx + 5, len(lines))):
         probe_text = lines[probe].text
         if OPTION_LINE_PREFIX.match(probe_text):
             return True
-        if CANONICAL_NUMBER.match(probe_text):
+        if CANONICAL_NUMBER.match(probe_text) or QUESTION_NUMBER_PREFIX.match(probe_text):
             if "？" in probe_text or "?" in probe_text or BLANK_PLACEHOLDER in probe_text:
                 return True
-            if probe + 1 < len(lines) and OPTION_LINE_PREFIX.match(lines[probe + 1].text):
+            if probe + 1 < len(lines) and (
+                OPTION_LINE_PREFIX.match(lines[probe + 1].text)
+                or INLINE_ANSWER_START_RE.match(lines[probe + 1].text)
+            ):
                 return True
     return False
 
@@ -652,19 +724,13 @@ class MergeDetachedAnswersRule:
             if _is_detached_answer_header_at(lines, idx):
                 inline_pair = _split_inline_detached_answer_line(lines[idx].text, lines=lines, index=idx)
                 inline_payload = inline_pair[1] if inline_pair is not None else None
-                end = idx + 1
-                while end < len(lines):
-                    if _is_detached_answer_header_at(lines, end):
-                        break
-                    if SECTION_TITLE_RE.fullmatch(lines[end].text) and _looks_like_new_question_section(lines, end):
-                        break
-                    if _looks_like_real_question_at(lines, end):
-                        break
-                    end += 1
-                if inline_payload is not None or end > idx + 1:
+                end = _find_section_end_for_detached(lines, idx)
+                if (inline_payload is not None or end > idx + 1) and not _span_contains_real_question(
+                    lines, idx + 1, end
+                ):
                     answer_spans.append((idx, end, inline_payload))
-                idx = end
-                continue
+                    idx = end
+                    continue
             idx += 1
 
         # Also detect pure trailing range-compressed answer blocks without a header (e.g. "1-5 ABCDA").
