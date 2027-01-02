@@ -45,3 +45,17 @@ class ExtractionFailureStatus(str, Enum):
 class CanonicalTextFormat(str, Enum):
     MD = "md"
     TXT = "txt"
+
+
+class MasteryLevel(str, Enum):
+    WEAK = "weak"
+    DEVELOPING = "developing"
+    PROFICIENT = "proficient"
+    MASTERED = "mastered"
+
+
+class TutorMessageRole(str, Enum):
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
