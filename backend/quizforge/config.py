@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     app_host: str = "127.0.0.1"
     app_port: int = Field(default=8000, ge=1, le=65535)
     startup_timeout_seconds: float = Field(default=30, gt=0)
+    eval_default_dataset_dir: str = ""
     eval_default_output_dir: Path = Path("eval_reports")
     eval_default_concurrency: int = Field(default=1, ge=1)
     eval_default_mode: Literal["offline", "e2e"] = "offline"
