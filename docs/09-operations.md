@@ -136,7 +136,7 @@ sqlite3 data/quizforge.db ".backup data/backups/manual-$(date +%Y%m%d).db"
 |---|---|
 | 导入返回 502 | 检查 `.env` 的 Key 与 base_url；查看日志 `LLM` 相关行；用 curl 直接测端点 |
 | 导入返回 504 | 调大 `LLM_TIMEOUT_SECONDS`；调小 `EXTRACT_CHUNK_CHARS` 减少单次输出量 |
-| 题目数量明显少于原文 | 查看 `documents.extraction_report`；多为跨块切分导致，可调大 overlap |
+| 题目数量明显少于原文 | 查看文档失败明细、去重跳过数（`skipped_duplicate_count`）与 `GET /api/v1/documents/{document_id}/canonical-text` 清洗摘要；检查 `.env` 中 `PIPELINE_*` 清洗开关并在失败明细页重新识别或人工补录（v0.5.0 起采用零重叠按题原子切块，不再依赖调大 overlap） |
 | 重复导入被误拒 | 确认是否真的同一文件（`file_hash`）；确属误判则删除原文档后重传 |
 | 删除题库后仍能查到题目 | 检查 `PRAGMA foreign_keys` 是否开启；检查删除是否走了 Repository 方法 |
 | 数据库锁 | 确认没有第二个进程占用 db；SQLite 单写，避免同时开多个实例 |
@@ -148,4 +148,4 @@ sqlite3 data/quizforge.db ".backup data/backups/manual-$(date +%Y%m%d).db"
 3. `.env` 权限设为仅本人可读（`chmod 600`）。
 4. 上传文件只落盘不执行，文件名做净化（去除路径分隔符与 `..`）。
 
-后台任务在单进程 lifespan 管理，正常关闭等待正在运行的导入完成。异常退出后，重新启动会调度已受理的 queued 任务；已中断的 running 任务保留已提交内容并显示中断原因。需要重导时先处理已有文档。升级到 004 前通过 SQLite 在线备份及 uploads 备份保留回退点，再显式运行初始化命令。
+后台任务在单进程 lifespan 管理，正常关闭等待正在运行的导入完成。异常退出后，重新启动会调度已受理的 queued 任务；已中断的 running 任务保留已提交内容并显示中断原因。需要重导时先处理已有文档。升级到 004 / 005 前通过 SQLite 在线备份及 uploads 备份保留回退点，再显式运行初始化命令。
