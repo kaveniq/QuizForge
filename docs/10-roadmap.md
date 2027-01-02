@@ -51,6 +51,10 @@ FR-02、FR-04、FR-05、FR-06、NFR-01/03/05。升级 `DocxParser` 按真实阅�
 
 构建 100% 零业务/零框架侵入、纯标准库的通用测评底座 `backend/eval_harness/`（数据契约、数据集自动发现与 `manifest.json` 模板生成、Target 注册表、5 个确定性 Code Grader 与 `BaseLLMJudgeGrader` 抽象占位、批量并发隔离执行引擎、基线 Diff 对比与自包含单文件 HTML 看板、CLI `run` / `compare` / `init-manifest`）；提供 QuizForge 双模式适配器 `backend/quizforge/eval_adapter.py`（`offline` 0 元规则链路与 `e2e` 隔离临时 SQLite + Alembic 升级全链路）。本版本无数据库结构变更。
 
+### v0.6.1 — 一键/拖拽式测评启动器与 CLI 便捷增强
+
+仓库根目录提供 `eval.bat` Windows 启动器，支持拖拽测评集目录/文件直接运行、快捷命令行参数（`e2e` / `init` / `compare`）与双击零参数交互式菜单；`eval_harness.cli` 新增 `--open` 自动打开 HTML 看板与 `compare --latest` 自动对比最近两份报告；`Settings` 与 `.env.example` 新增 `EVAL_DEFAULT_DATASET_DIR`，`backend/pyproject.toml` 注册 `quizforge-eval` 脚本入口。本版本无数据库结构变更。
+
 ### v1.0.0 — 多格式与协作
 - 支持 PDF、图片（OCR）、旧版 `.doc`
 - 题库导出/分享（JSON 包）

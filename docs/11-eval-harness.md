@@ -1,6 +1,6 @@
 # 11 · 轻量测评中台雏形使用指南（Eval Harness）
 
-> 本指南说明如何使用 QuizForge v0.6.0 内置的零业务耦合测评底座（`backend/eval_harness/`）对真实题库样本进行批量测评、回归对比与看板审阅，并展示如何在 20 行代码内接入第 2 个 Agent，将其平滑升格为通用测评中台。
+> 本指南说明如何使用 QuizForge v0.6.1 内置的零业务耦合测评底座（`backend/eval_harness/`）与根目录一键启动器 `eval.bat`，对真实题库样本进行批量测评、回归对比与看板审阅，并展示如何在 20 行代码内接入第 2 个 Agent，将其平滑升格为通用测评中台。
 
 ---
 
@@ -20,9 +20,7 @@
 
 ---
 
-## 2. 快速开始（`init-manifest` / `run` / `compare`）
-
-以下命令均在 `backend/` 目录下运行（如使用虚拟环境请替换为 `.venv\Scripts\python.exe`）。
+## 2. 快速开始
 
 ### 2.1 准备真实测评集目录
 
@@ -39,9 +37,40 @@ eval_dataset/
     └── final_exam.docx
 ```
 
-无需任何配置即可直接跑目录（自动按子目录名提取 `tags` 并发现 `.docx` / `.txt` / `.md`）。
+无需任何配置即可直接跑目录（自动按子目录名提取 `tags` 并发现 `.docx` / `.txt` / `.md`）。如需双击直接回车开跑，可在 `backend/.env` 中固定 `EVAL_DEFAULT_DATASET_DIR=D:\你的测评集目录`。
 
-### 2.2 生成标准 `manifest.json` 模板（`init-manifest`）
+### 方式一：双击或拖拽 `eval.bat`（最简单）
+
+仓库根目录的 `eval.bat` 专为 Windows 零记忆操作设计，全面兼容中文路径与空格路径（UTF-8 无乱码），自动优先使用 `backend\.venv\Scripts\python.exe`（不存在时回退系统 `python`）：
+
+1. **直接拖拽文件夹/文件到 `eval.bat` 图标**：自动以 0 元 `offline` 模式运行批量测评，生成 JSON + HTML 报告，并**自动用默认浏览器打开 HTML 看板**，结束后暂停方便查看终端汇总。
+2. **直接双击 `eval.bat`（极简交互菜单）**：自动读取 `backend/.env` 的 `EVAL_DEFAULT_DATASET_DIR` 或检测根目录 `eval_dataset/`（未配置时直接把测评集文件夹拖入窗口后回车），回车默认执行 `[1]`：
+   - `[1]` 极速 0 元离线测评（默认，自动打开 HTML 看板）
+   - `[2]` 端到端全量测评（含 LLM，隔离临时库不碰真实库，自动打开 HTML 看板）
+   - `[3]` 一键生成 `manifest.json` 轻标注模板
+   - `[4]` 自动对比最近两次测评报告（打开回归 Diff HTML 看板）
+3. **命令行快捷参数**：
+
+```bat
+REM 1. 0 元离线测评 + 自动打开 HTML 看板
+eval.bat "D:\我的测评集"
+
+REM 2. 隔离临时库 e2e 测评 + 自动打开 HTML 看板
+eval.bat "D:\我的测评集" e2e
+
+REM 3. 一键生成 manifest.json 轻标注模板
+eval.bat "D:\我的测评集" init
+
+REM 4. 自动对比输出目录中最近两份测评报告并打开 Diff HTML 看板
+eval.bat "D:\我的测评集" compare
+eval.bat compare
+```
+
+### 方式二：高级 CLI 命令（`init-manifest` / `run` / `compare`）
+
+以下命令均在 `backend/` 目录下运行（如使用虚拟环境请替换为 `.venv\Scripts\python.exe`；若已执行可编辑安装也可直接使用 `quizforge-eval` 命令替代 `python -m eval_harness`）。
+
+#### 生成标准 `manifest.json` 模板（`init-manifest`）
 
 ```bash
 python -m eval_harness init-manifest --dataset ../eval_dataset
@@ -49,27 +78,27 @@ python -m eval_harness init-manifest --dataset ../eval_dataset
 python -m eval_harness init-manifest --dataset ../eval_dataset --output ../eval_dataset/manifest.json
 ```
 
-### 2.3 执行批量测评（`run`）
+#### 执行批量测评（`run`）
 
 ```bash
-# 1. 0 元秒级离线基线测评（默认生成 JSON + 自包含单文件 HTML 看板）
-python -m eval_harness run --dataset ../eval_dataset --mode offline
+# 1. 0 元秒级离线基线测评（默认生成 JSON + 自包含单文件 HTML 看板；加 --open 自动打开浏览器）
+python -m eval_harness run --dataset ../eval_dataset --mode offline --open
 
 # 2. 按标签子集筛选并开启并发
 python -m eval_harness run --dataset ../eval_dataset --tags tables,detached_answers --concurrency 4
 
 # 3. 改完清洗规则后与历史基线做回归对比（退化样本在终端与 HTML 中标红）
-python -m eval_harness run --dataset ../eval_dataset --mode offline --compare eval_reports/run-20270101-120000-abcd1234.json
+python -m eval_harness run --dataset ../eval_dataset --mode offline --compare eval_reports/run-20270101-120000-abcd1234.json --open
 
 # 4. 完整隔离端到端测评（临时 SQLite + Alembic 升级，不碰生产库）
-python -m eval_harness run --dataset ../eval_dataset --mode e2e --output-dir eval_reports
+python -m eval_harness run --dataset ../eval_dataset --mode e2e --output-dir eval_reports --open
 ```
 
 常用参数（默认值统一从 `backend/.env` 的 `EVAL_DEFAULT_*` 读取）：
 
 | 参数 | 对应环境变量 | 默认值 | 说明 |
 |---|---|---|---|
-| `--dataset` | 无（必填） | — | 测评集目录、`manifest.json` 或单个 `.docx`/`.txt`/`.md` 文件 |
+| `--dataset` | `EVAL_DEFAULT_DATASET_DIR` | 空（未配置时必填） | 测评集目录、`manifest.json` 或单个 `.docx`/`.txt`/`.md` 文件 |
 | `--target` | `EVAL_DEFAULT_TARGET` | `quizforge-pipeline` | 已注册的被测 Target 名称 |
 | `--target-module` | `EVAL_DEFAULT_TARGET_MODULE` | `quizforge.eval_adapter` | 动态导入并调用 `register_targets(registry)` 的模块路径 |
 | `--mode` | `EVAL_DEFAULT_MODE` | `offline` | 运行模式：`offline` 或 `e2e` |
@@ -78,14 +107,20 @@ python -m eval_harness run --dataset ../eval_dataset --mode e2e --output-dir eva
 | `--tags` | — | 空 | 逗号分隔标签过滤（命中任意标签即纳入） |
 | `--compare` | — | 空 | 历史基线 `RunRecord` JSON 路径 |
 | `--html` / `--no-html` | — | `--html` | 是否生成自包含单文件 HTML 报告 |
+| `--open` | — | 关闭 | 生成 HTML 报告后自动使用默认浏览器打开 |
 
-### 2.4 离线对比两份历史报告（`compare`）
+#### 离线对比历史报告（`compare`）
 
 ```bash
+# 自动扫描输出目录最近两份测评报告 JSON，生成 Diff HTML 并自动打开
+python -m eval_harness compare --latest --output-dir eval_reports --open
+
+# 手动指定两份历史报告对比
 python -m eval_harness compare \
   eval_reports/run-baseline.json \
   eval_reports/run-candidate.json \
-  --output-html eval_reports/diff-report.html
+  --output-html eval_reports/diff-report.html \
+  --open
 ```
 
 ---
