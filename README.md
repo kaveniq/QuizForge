@@ -19,9 +19,13 @@
 | [**🧩 失败明细与补录**](./docs/05-api-contract.md) | 点击文档名查看失败原因，对照原文重新识别或人工补录。新增题目追加到文档末尾。 | `Alembic` `SQLite` |
 | [**✍️ 交互刷题与订正**](./docs/05-api-contract.md) | 按原文顺序作答，查看判题结果、参考答案与解析。可回看错题、标记异常并手动订正题目。 | `FastAPI` `Vue 3` |
 
-#### v0.4.0 后台导入
+#### v0.4.0 版本更新（Release Notes）
 
-上传后即可切页。展开文档可查看导入阶段、块数、规则和 AI 各自入库的题数。首题入库即可开始刷题。只读资产接口和进度接口见 [接口契约](./docs/05-api-contract.md)。旧库需在备份后显式升级到 004。
+- **独立零侵入五段流水线（`quizforge/pipeline/`）**。通过协议解耦解析、抽取与入库端口，按 `parse` → `normalize` → `chunk` → `extract` → 校验与 `AssetSink` 按块提交执行，不直接依赖 FastAPI、SQLAlchemy 或 SQLite。
+- **后台异步边洗边入库与切页不中断**。`POST /api/v1/documents` 改为返回 `202` 与 `job_id`，上传后即可切页；展开文档可查看导入阶段、总块数/已完成块数、规则与 AI 各自入库题数及失败数。首题入库即可开始刷题，进度可通过 `/api/v1/documents/{document_id}/import-status` 与 `/api/v1/import-jobs/{job_id}` 查询（见 [接口契约](./docs/05-api-contract.md)）。
+- **规则预解析 + 可控并发 LLM + `EXTRACTION_MODEL` 解耦**。默认优先执行规则提取，剩余片段通过可控并发上限回退 LLM，支持限流及瞬时错误的指数退避重试，并可通过 `EXTRACTION_MODEL` 独立指定抽取模型（留空则沿用 `LLM_MODEL`）。
+- **只读题目资产接口**。新增 `GET /api/v1/assets/questions`，支持按 `bank_id`、`document_id`、`question_type`、`extraction_source`（`rule` / `llm` / `manual`）、`keyword`、`wrong_only` 筛选及 `offset`/`limit` 分页，返回 `extraction_source`、`content_hash` 与 `import_job_id`。
+- **SQLite WAL 与并发保护**。文件型 SQLite 自动启用 `PRAGMA journal_mode=WAL` 与 `PRAGMA busy_timeout`，并配合 `DB_BUSY_TIMEOUT_MS` 及短事务写锁冲突指数退避重试，降低并发导入与读取时的锁冲突风险。
 
 #### v0.3.0 版本更新（Release Notes）
 
@@ -78,6 +82,7 @@ Set-Location ..
 | `EXTRACTION_MAX_CONCURRENCY` | `4` | 后台提取的最大并发调用数。 |
 | `EXTRACTION_RULE_FIRST` | `true` | 启用规则优先提取。 |
 | `EXTRACTION_LLM_MAX_RETRIES` | `2` | 模型限流及瞬时错误的额外重试次数。 |
+| `DB_BUSY_TIMEOUT_MS` | `15000` | SQLite 锁等待超时毫秒数（文件型数据库同时启用 WAL 模式）。 |
 | `SUBJECTIVE_JUDGE_MODE` | `ai` | 主观题使用 AI 判题，设为 `self_eval` 可直接自评。 |
 | `FRONTEND_DIST_DIR` | `frontend/dist` | 后端托管的前端构建目录，相对路径从仓库根目录算起。 |
 | `APP_HOST` | `127.0.0.1` | 一键启动时后端的监听地址。 |
@@ -117,7 +122,7 @@ npm run dev
 
 #### 升级到 v0.4.0
 
-支持从标准 v0.1.0、v0.2.0 或 v0.3.0 数据库原地升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `004` 保留原题、作答和失败摘要。没有留存原文的旧失败明细可以手动订正。启动脚本不会自动迁移。
+支持从标准 v0.1.0、v0.2.0 或 v0.3.0 数据库原地升级。停止服务并备份数据库、上传文件及配置，确认数据库位置后在 `backend` 中用原虚拟环境执行 `python -m quizforge.init_db`。Alembic `004` 新增导入任务表与题目来源追踪字段，保留原题、作答和失败摘要（旧题提取来源保持为空）。没有留存原文的旧失败明细可以手动订正。启动脚本不会自动迁移。
 
 #### 从 v0.1.0 升级到 v0.2.0
 

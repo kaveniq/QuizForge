@@ -4,10 +4,22 @@
 
 ## [Unreleased]
 
-### v0.4.0
+## [v0.4.0]
 
-- 文档上传返回 202 和任务 ID。规则优先抽取，剩余片段并发请求模型，按块提交并显示进度。
-- 增加只读题目资产及进度查询接口。Alembic 004 保留旧题来源为空。
+### 新增
+
+- 新增独立零侵入 `quizforge/pipeline/` 五段流水线（`parse` → `normalize` → `chunk` → `extract` → 校验与 `AssetSink` 按块入库），通过协议解耦解析、模型与存储端口。
+- 文档上传接口 `POST /api/v1/documents` 改为返回 `202` 与 `job_id`，后台异步边洗边入库、切页不中断、首题入库即可刷题；新增进度查询接口 `GET /api/v1/documents/{document_id}/import-status` 与 `GET /api/v1/import-jobs/{job_id}`，前端文档展开区实时展示阶段、块进度及规则/AI 入库计数。
+- 支持规则预解析优先与可控并发 LLM 回退抽取，新增 `EXTRACTION_MODEL`（抽取模型与 `LLM_MODEL` 解耦）、`EXTRACTION_MAX_CONCURRENCY`、`EXTRACTION_RULE_FIRST`、`EXTRACTION_LLM_MAX_RETRIES` 配置项，对限流与瞬时上游错误执行指数退避重试。
+- 新增只读题目资产查询接口 `GET /api/v1/assets/questions`，支持按题库、文档、题型、提取来源、关键词、错题筛选及分页，返回 `extraction_source`、`content_hash` 与 `import_job_id`。
+
+### 修复
+
+- 文件型 SQLite 自动启用 WAL 模式与 `PRAGMA busy_timeout`，新增 `DB_BUSY_TIMEOUT_MS` 配置（默认 `15000`），并对短事务写锁冲突执行指数退避重试，避免并发导入写锁导致 500 错误。
+
+### 升级
+
+- 停服并备份数据库、上传文件及配置后，在 `backend` 手动运行 `python -m quizforge.init_db` 升级至 Alembic `004`，保留已有题目、作答与失败明细（旧题来源字段保持为空）。参见 [v0.4.0 升级说明](./README.md#升级到-v040)。
 
 ## [v0.3.0]
 
